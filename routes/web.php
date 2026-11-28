@@ -59,6 +59,9 @@ Route::middleware('auth', 'verified')->group(function () {
     require __DIR__.'/pagoszilef.php';
     require __DIR__.'/solozilef.php';
 
+	// El Index de productos arranca vacío y se completa de 10 en 10: antes del
+	// resource para que /Producto/lote no se lo lleve el show.
+	Route::get("/Producto/lote", [\App\Http\Controllers\ProductoController::class, 'lote'])->name('Producto.lote');
 	Route::resource("/Producto", \App\Http\Controllers\ProductoController::class);
 	Route::post("/Producto/upload-excel", [\App\Http\Controllers\ProductoController::class, 'uploadExcel'])->name('Producto.upload-excel');
 	Route::post("/Producto/destroy-bulk", [\App\Http\Controllers\ProductoController::class, 'destroyBulk'])->name('Producto.destroy-bulk');

@@ -215,13 +215,25 @@ class FichaTecnicaService
      * Mapa producto_id => [número de OP => estado] con las OPs que bloquean
      * la ficha. Se usa en el listado para no consultar producto por producto.
      *
+     * Si se le pasan ids, se limita a las OPs que usan esos productos: el
+     * listado cacheado pide un bloque y no tiene por qué recorrer las OPs de
+     * todo el catálogo.
+     *
+     * @param  array<int, int>|null  $productoIds
      * @return array<int, array<string, string>>
      */
-    public function bloqueosPorProducto(): array
+    public function bloqueosPorProducto(?array $productoIds = null): array
     {
         $bloqueos = [];
 
         OrdenProduccion::with(['productos:id', 'estadoOp:id,nombre'])
+            ->when(
+                $productoIds !== null,
+                fn ($consulta) => $consulta->whereHas(
+                    'productos',
+                    fn ($producto) => $producto->whereIn('productos.id', $productoIds)
+                )
+            )
             ->get()
             ->each(function ($op) use (&$bloqueos) {
                 if (in_array($op->estadoOp?->nombre, self::ESTADOS_FICHA_EDITABLE, true)) {

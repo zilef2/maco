@@ -53,7 +53,8 @@ class OrdenProduccionController extends Controller {
         protected MermaRecepcionService $mermasRecepcion,
         protected ColaMaterialesOpService $colaMateriales,
         protected CompromisoMaterialService $compromisos,
-        protected MaterialConcretoOpService $concretos
+        protected MaterialConcretoOpService $concretos,
+        protected \App\Services\ProductoIndexCacheService $productosCache
     ) {
         $this->thisAtributos = (new OrdenProduccion())->getFillable();
     }
@@ -402,12 +403,14 @@ class OrdenProduccionController extends Controller {
     /**
      * Invalida el listado y los selects tras una escritura (create/update/delete).
      * Los cambios de estado descuentan inventario, así que el listado de
-     * materiales también debe refrescarse.
+     * materiales y el de productos también deben refrescarse: la tabla de
+     * productos muestra la cantidad recibida por talla.
      */
     private function invalidarCache(): void {
         Cache::increment('op_index_version');
         Cache::increment('material_index_version');
         Cache::forget('op_selects');
+        $this->productosCache->invalidar();
     }
 
     /**

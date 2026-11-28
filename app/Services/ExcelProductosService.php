@@ -27,6 +27,10 @@ class ExcelProductosService
     /** Columnas que el archivo debe traer sí o sí. */
     private const COLUMNAS_REQUERIDAS = ['Codigo_interno', 'Titulo_Shopify'];
 
+    public function __construct(private ProductoIndexCacheService $productosCache)
+    {
+    }
+
     /**
      * Encabezados aceptados (ya normalizados) y la columna a la que apuntan.
      */
@@ -274,6 +278,11 @@ class ExcelProductosService
 
             throw new RuntimeException('Error al guardar los registros: ' . $e->getMessage(), 0, $e);
         }
+
+        // El listado cacheado se corta después del commit: una importación de
+        // mil filas no debe reconstruirlo mil veces, pero tampoco puede dejar
+        // vivo un listado que no la ve.
+        $this->productosCache->invalidar();
 
         return ['creados' => $creados, 'actualizados' => $actualizados];
     }

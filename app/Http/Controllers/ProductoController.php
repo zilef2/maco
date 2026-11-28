@@ -2,18 +2,21 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Requests\DestroyBulkProductoRequest;
-use App\Traits\ExcelDesdeDriveTrait;
-use App\Models\Parametro;
-use App\Models\Producto;
-use App\Models\Procesoop;
-use App\Models\Distribucion_por_tallas;
 use App\helpers\Myhelp;
 use App\helpers\MyModels;
+use App\Http\Requests\DestroyBulkProductoRequest;
+use App\Models\Distribucion_por_tallas;
+use App\Models\Parametro;
+use App\Models\Procesoop;
+use App\Models\Producto;
+use App\Models\ProductoTallasHistory;
 use App\Services\CostoMaterialOpService;
 use App\Services\ExcelProductosService;
 use App\Services\FichaTecnicaService;
+use App\Services\ListaDesplegableService;
+use App\Services\ProductoIndexCacheService;
 use App\Services\ProductoService;
+use App\Traits\ExcelDesdeDriveTrait;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
@@ -25,183 +28,142 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
-use Inertia\Response;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 
-class ProductoController extends Controller {
+class ProductoController extends Controller
+{
     use ExcelDesdeDriveTrait;
+
     public array $thisAtributos;
+
     public string $FromController = 'Producto';
 
     /** Controles de variante que no usan opciones ni tallas. */
     private const CONTROLES_SIN_TALLA = ['Sin color ni talla', 'Sin talla', 'Sin talla / sin color', 'Sin color'];
 
-
-    //<editor-fold desc="Construc | filtro and dependencia">
+    // <editor-fold desc="Construc | filtro and dependencia">
     public function __construct(
-        protected \App\Services\ListaDesplegableService $listaDesplegableService,
+        protected ListaDesplegableService $listaDesplegableService,
         protected FichaTecnicaService $fichaTecnicaService,
         protected ProductoService $productoService,
-        protected \App\Services\CostoMaterialOpService $costoMaterialOpService,
-        protected ExcelProductosService $excelProductos
+        protected CostoMaterialOpService $costoMaterialOpService,
+        protected ExcelProductosService $excelProductos,
+        protected ProductoIndexCacheService $productosCache
     ) {
-        $this->thisAtributos = (new Producto())->getFillable(); //not using
+        $this->thisAtributos = (new Producto)->getFillable(); // not using
     }
 
-    public function index(Request $request) {
+    public function index(Request $request)
+    {
         $numberPermissions = MyModels::getPermissionToNumber(Myhelp::EscribirEnLog($this, ' Productos '));
-        // Fichas con sus materiales y OPs que impiden editarlas.
-        $bloqueos = $this->fichaTecnicaService->bloqueosPorProducto();
-        // Listado completo: la búsqueda, los filtros, el orden y la paginación
-        // viven en el frontend (igual que Materiales), así que aquí no se lee
-        // ningún parámetro de filtro.
-        $Productos = Producto::query()
-            ->with(['distribucionesPorTallas.ordenesProduccion', 'fichaTecnica.materiales', 'procesos'])
-            ->orderByDesc('updated_at')
-            ->get();
-
-        // Precios de materiales en un solo bloque: el método (promedio o último
-        // precio) lo decide el parámetro costos_promedio de Parámetros.
         $metodoCostos = $this->costoMaterialOpService->metodo();
-        $materialesCosteados = $this->costoMaterialOpService->materialesConPrecios(
-            $Productos
-                ->flatMap(fn ($producto) => $producto->fichaTecnica
-                    ->flatMap(fn ($ficha) => $ficha->materiales->pluck('material_componente_id')))
-                ->filter()
-                ->unique()
-                ->values()
-                ->all()
-        );
-
-        $Productos = $Productos->map(function ($producto) use ($bloqueos, $materialesCosteados, $metodoCostos) {
-                $ficha = $producto->fichaTecnica->first();
-                $bloqueo = $bloqueos[$producto->id] ?? [];
-
-                $producto->ficha_id = $ficha?->id;
-                $producto->ficha_materiales = $ficha
-                    ? $ficha->materiales->map(fn ($material) => [
-                        'material_componente_id' => $material->material_componente_id,
-                        'consumo_estandar'       => (float) $material->consumo_estandar,
-                        'unidad_medida'          => $material->unidad_medida,
-                        'costo_asociado_teorico' => (float) $material->costo_asociado_teorico,
-                    ])->values()->all()
-                    : [];
-                $producto->ficha_bloqueada = !empty($bloqueo);
-                $producto->ficha_bloqueo_detalle = collect($bloqueo)
-                    ->map(fn ($estado, $numeroOp) => $numeroOp . ' (' . $estado . ')')
-                    ->implode(', ');
-
-                // Procesos del producto: sus filas (desde el catálogo) y el
-                // costo total que aporta a la OP (se multiplica por la cantidad
-                // del producto). El coste vive en el pivote.
-                $producto->producto_procesos = $producto->procesos
-                    ->sortBy('id')
-                    ->map(fn ($proceso) => [
-                        'id'            => $proceso->id,
-                        'nombre'        => $proceso->nombre,
-                        'coste_proceso' => (float) $proceso->pivot->coste_proceso,
-                    ])->values()->all();
-                $producto->costo_proceso_total = round($producto->procesos->sum(
-                    fn ($proceso) => (float) $proceso->pivot->coste_proceso
-                ), 2);
-
-                // Coste de producción unitario en vivo: el canónico (el del
-                // método vigente en el parámetro) y los dos por método, que son
-                // los que se comparan en el formulario y se guardan en la BD.
-                $costesVivos = $this->costoMaterialOpService
-                    ->costeProduccionPorMetodo($producto, $materialesCosteados);
-                $producto->coste_produccion_promedio_vivo = $costesVivos['promedio'];
-                $producto->coste_produccion_ultimo_vivo = $costesVivos['ultimo'];
-                $producto->coste_produccion_vivo = $metodoCostos === Parametro::COSTOS_PROMEDIO_ULTIMO
-                    ? $costesVivos['ultimo']
-                    : $costesVivos['promedio'];
-
-                // Precio de venta automático en vivo: un 300% del coste. Es el
-                // que se guarda al editar el producto o al recalcular sus OPs.
-                $producto->precio_venta_vivo = CostoMaterialOpService::precioVentaAutomatico(
-                    $producto->coste_produccion_vivo
-                );
-
-                // Cantidad total del producto: unidades en existencia, la suma de
-                // lo recibido por talla. Las ventas la descuentan.
-                $producto->cantidad = (int) $producto->distribucionesPorTallas->sum('cantidad_recibida_buena');
-
-                // OPs que ya usan estas tallas: el modal solo las muestra y avisa
-                // dónde se cambian.
-                $producto->ordenes_con_tallas = $producto->distribucionesPorTallas
-                    ->flatMap->ordenesProduccion
-                    ->unique('id')
-                    ->sortBy('numero_op')
-                    ->pluck('numero_op')
-                    ->filter()
-                    ->values()
-                    ->all();
-
-                return $producto;
-            });
-        $listasDesplegables = array_change_key_case($this->listaDesplegableService->getOptionsByCategoriaGrouped('producto'), CASE_LOWER);
-        // Opciones para registrar la ficha técnica dentro de "Nuevo producto".
-        $fichaOpciones = $this->fichaTecnicaService->opcionesMateriales();
-
         $perPage = $request->has('perPage') ? $request->perPage : 10;
-        return Inertia::render($this->FromController . '/Index', [
-            'productos' => $Productos->values(),
-            'total' => $Productos->count(),
-            // Método de precio vigente (1 = promedio, 2 = último precio): decide
-            // cuál de los dos costes del producto es el que manda.
+
+        // La respuesta que pinta la vista no hidrata la tabla: solo lleva los
+        // ajustes de la carga por bloques y el total (los dos salen de caché).
+        // El listado llega después, de 10 en 10, por Producto.lote(). Todo lo
+        // que usan los modales viaja diferido, así que la pantalla abre al
+        // instante.
+        return Inertia::render($this->FromController.'/Index', [
+            'total' => $this->productosCache->total(),
+            // El frontend arma su array con esto: `inicial` ya vino y `lote`
+            // es de cuántos en cuántos pide lo que falta.
+            'carga' => $this->productosCache->ajustesCarga(),
+            // Versión del listado: si cambia, el navegador descarta su copia
+            // en localStorage y vuelve a bajar los bloques.
+            'cache_version' => $this->productosCache->version(),
+            // Método de precio vigente (1 = promedio, 2 = último precio).
             'metodo_costos' => $metodoCostos,
             'metodo_costos_label' => $this->costoMaterialOpService->labelMetodo($metodoCostos),
-            'breadcrumbs' => [['label' => __('app.label.' . $this->FromController), 'href' => route($this->FromController . '.index')]],
-            'title' => __('app.label.' . $this->FromController),
-            'perPage' => (int)$perPage,
+            'breadcrumbs' => [['label' => __('app.label.'.$this->FromController), 'href' => route($this->FromController.'.index')]],
+            'title' => __('app.label.'.$this->FromController),
+            'perPage' => (int) $perPage,
             'numberPermissions' => $numberPermissions,
-            // 'losSelect'         => $this->losSelect(Producto::class, ' Producto','proveeNombre'),
-             'losSelect'         => [
-                 'Categoria_original'  => $listasDesplegables['categoria_original'] ?? [],
-                 'Familia_normalizada' => $listasDesplegables['familia_normalizada'] ?? [],
-                 'Control_de_variante' => $listasDesplegables['control_de_variante'] ?? [],
-                 // Valores de los controles de variante "Color" y "Diseño".
-                 'colores'             => $listasDesplegables['color'] ?? [],
-                 'disenos'             => $listasDesplegables['diseno'] ?? [],
-                 'Opciones'            => $listasDesplegables['opciones'] ?? [],
-                 'materiales'          => $fichaOpciones['materiales'],
-                 'unidad_medida'       => $fichaOpciones['unidad_medida'],
-                 // Nombres de proceso disponibles: salen del catálogo de Procesoop.
-                 'procesos'            => Procesoop::orderBy('nombre')->pluck('nombre')->all(),
-             ],
-            'titulos'           => Producto::getFillableWithTypes(),
-            // Archivos que el alta puede elegir como fotos del producto.
-            'fotos_disponibles' => $this->fotosDisponibles(),
-
+            // Listas de los formularios y fotos: no hacen falta para pintar la
+            // tabla, así que van en un grupo diferido propio.
+            'losSelect' => Inertia::defer(fn () => $this->selectoresDelIndex(), 'modales'),
+            'fotos_disponibles' => Inertia::defer(fn () => $this->fotosDisponibles(), 'modales'),
+            // Catálogo liviano para vender y para calcular el siguiente código.
+            'catalogoVenta' => Inertia::defer(fn () => $this->productosCache->catalogoVenta()),
         ]);
     }
 
-	public function losSelect(string $modelClass, string $label, string $displayField = 'nombre'): array {
-		// Verifica si la clase del modelo existe
-		if (!class_exists($modelClass)) {
-			return []; // O podrías lanzar una excepción más informativa
-		}
-		
-		// Intenta obtener todos los registros del modelo
-		$modelCollection = call_user_func([$modelClass, 'all']);
-		
-		// Verifica si el resultado es una colección
-		if (!$modelCollection instanceof Collection) {
-			return []; // O podrías lanzar una excepción
-		}
-		
-		
-		return [
-			$label => Myhelp::NEW_turnInSelectID($modelCollection, $label.' ', $displayField),
-		];
-	}
-    public function Filtros($request): Builder {
+    /**
+     * Listas de los selectores de la vista (crear, editar, ficha).
+     *
+     * @return array<string, mixed>
+     */
+    private function selectoresDelIndex(): array
+    {
+        $listasDesplegables = array_change_key_case(
+            $this->listaDesplegableService->getOptionsByCategoriaGrouped('producto'),
+            CASE_LOWER
+        );
+        // Opciones para registrar la ficha técnica dentro de "Nuevo producto".
+        $fichaOpciones = $this->fichaTecnicaService->opcionesMateriales();
+
+        return [
+            'Categoria_original' => $listasDesplegables['categoria_original'] ?? [],
+            'Familia_normalizada' => $listasDesplegables['familia_normalizada'] ?? [],
+            'Control_de_variante' => $listasDesplegables['control_de_variante'] ?? [],
+            // Valores de los controles de variante "Color" y "Diseño".
+            'colores' => $listasDesplegables['color'] ?? [],
+            'disenos' => $listasDesplegables['diseno'] ?? [],
+            'Opciones' => $listasDesplegables['opciones'] ?? [],
+            'materiales' => $fichaOpciones['materiales'],
+            'unidad_medida' => $fichaOpciones['unidad_medida'],
+            // Nombres de proceso disponibles: salen del catálogo de Procesoop.
+            'procesos' => Procesoop::orderBy('nombre')->pluck('nombre')->all(),
+        ];
+    }
+
+    /**
+     * Bloque del listado para la carga en segundo plano.
+     *
+     * El corte lo resuelve ProductoIndexCacheService, que es el mismo que
+     * recalienta el job tras cada escritura: la vista y el job no pueden usar
+     * dos listas distintas.
+     */
+    public function lote(Request $request): JsonResponse
+    {
+        $desde = max(0, (int) $request->input('desde', 0));
+        $limite = (int) $request->input('limite', $this->productosCache->lote());
+
+        return response()->json([
+            'productos' => $this->productosCache->ventana($desde, $limite),
+            'total' => $this->productosCache->total(),
+            'version' => $this->productosCache->version(),
+        ]);
+    }
+
+    public function losSelect(string $modelClass, string $label, string $displayField = 'nombre'): array
+    {
+        // Verifica si la clase del modelo existe
+        if (! class_exists($modelClass)) {
+            return []; // O podrías lanzar una excepción más informativa
+        }
+
+        // Intenta obtener todos los registros del modelo
+        $modelCollection = call_user_func([$modelClass, 'all']);
+
+        // Verifica si el resultado es una colección
+        if (! $modelCollection instanceof Collection) {
+            return []; // O podrías lanzar una excepción
+        }
+
+        return [
+            $label => Myhelp::NEW_turnInSelectID($modelCollection, $label.' ', $displayField),
+        ];
+    }
+
+    public function Filtros($request): Builder
+    {
         $Productos = Producto::query();
 
         // La búsqueda libre es solo por código y título.
         $busqueda = trim((string) $request->input('search', ''));
         if ($busqueda !== '') {
-            $like = '%' . $busqueda . '%';
+            $like = '%'.$busqueda.'%';
             $Productos->where(function ($query) use ($like) {
                 $query->where('Codigo_interno', 'LIKE', $like)
                     ->orWhere('ID_producto_Shopify', 'LIKE', $like)
@@ -210,9 +172,9 @@ class ProductoController extends Controller {
         }
 
         foreach ([
-            'categoria'         => 'Categoria_original',
-            'familia'           => 'Familia_normalizada',
-            'control_variante'  => 'Control_de_variante',
+            'categoria' => 'Categoria_original',
+            'familia' => 'Familia_normalizada',
+            'control_variante' => 'Control_de_variante',
         ] as $parametro => $columna) {
             $valor = trim((string) $request->input($parametro, ''));
             if ($valor !== '') {
@@ -224,7 +186,7 @@ class ProductoController extends Controller {
         // se filtra como texto y no con una lista cerrada.
         $opcion = trim((string) $request->input('opcion', ''));
         if ($opcion !== '') {
-            $Productos->where('Opciones', 'LIKE', '%' . $opcion . '%');
+            $Productos->where('Opciones', 'LIKE', '%'.$opcion.'%');
         }
 
         // El estado se guarda como 1/0, pero también hay textos históricos
@@ -295,20 +257,21 @@ class ProductoController extends Controller {
         return $Productos;
     }
 
-//    public function Dependencias()
-//    {
-//        $no_nadasSelect = No_nada::all('id','nombre as name')->toArray();
-//        array_unshift($no_nadasSelect,["name"=>"Seleccione un no_nada",'id'=>0]);
+    //    public function Dependencias()
+    //    {
+    //        $no_nadasSelect = No_nada::all('id','nombre as name')->toArray();
+    //        array_unshift($no_nadasSelect,["name"=>"Seleccione un no_nada",'id'=>0]);
 
-//        $ejemploSelec = CentroCosto::all('id', 'nombre as name')->toArray();
-//        array_unshift($ejemploSelec, ["name" => "Seleccione un ejemploSelec", 'id' => 0]);
-//        return [$no_nadasSelect];
-//        return [$no_nadasSelect,$ejemploSelec];
-//    }
+    //        $ejemploSelec = CentroCosto::all('id', 'nombre as name')->toArray();
+    //        array_unshift($ejemploSelec, ["name" => "Seleccione un ejemploSelec", 'id' => 0]);
+    //        return [$no_nadasSelect];
+    //        return [$no_nadasSelect,$ejemploSelec];
+    //    }
 
-    //</editor-fold>
+    // </editor-fold>
 
-    public function PerPageAndPaginate($request, $Productos) {
+    public function PerPageAndPaginate($request, $Productos)
+    {
         $perPage = $request->has('perPage') ? $request->perPage : 10;
         $page = request('page', 1); // Current page number
         $paginated = new LengthAwarePaginator(
@@ -318,16 +281,18 @@ class ProductoController extends Controller {
             $page,
             ['path' => request()->url()]
         );
+
         return $paginated;
     }
 
-    public function store(Request $request): RedirectResponse {
+    public function store(Request $request): RedirectResponse
+    {
         $permissions = Myhelp::EscribirEnLog($this, ' Begin STORE:Productos');
 
         $datos = $request->validate($this->reglasProducto());
 
         $materiales = collect($datos['materiales'] ?? [])
-            ->filter(fn ($fila) => !empty($fila['material_componente_id']))
+            ->filter(fn ($fila) => ! empty($fila['material_componente_id']))
             ->values()
             ->all();
         unset($datos['materiales']);
@@ -350,22 +315,22 @@ class ProductoController extends Controller {
             $datos[$campo] = (string) ($datos[$campo] ?? '');
         }
         $datos['Estado'] = ($datos['Estado'] ?? '') === '' ? 1 : (int) $datos['Estado'];
-        foreach (['costo_anticipado', 'precio_venta_producto'] as $campo) {
+        foreach (['costo_anticipado', 'precio_venta_producto', 'precio_real'] as $campo) {
             if (($datos[$campo] ?? null) === '') {
                 $datos[$campo] = null;
             }
         }
 
         $Producto = DB::transaction(function () use ($datos, $materiales, $tallas, $procesos) {
-            $Producto = Producto::create(Arr::only($datos, (new Producto())->getFillable()));
+            $Producto = Producto::create(Arr::only($datos, (new Producto)->getFillable()));
 
             $this->sincronizarDistribucionesPorTalla($Producto, $tallas);
             $this->sincronizarProcesos($Producto, $procesos);
 
-            if (!empty($materiales)) {
+            if (! empty($materiales)) {
                 $this->fichaTecnicaService->guardar([
-                    'nombre'     => trim(($datos['Titulo_Shopify'] ?? '') ?: ($datos['Codigo_interno'] ?? '')),
-                    'productos'  => [$Producto->id],
+                    'nombre' => trim(($datos['Titulo_Shopify'] ?? '') ?: ($datos['Codigo_interno'] ?? '')),
+                    'productos' => [$Producto->id],
                     'materiales' => $materiales,
                 ]);
             }
@@ -378,32 +343,32 @@ class ProductoController extends Controller {
         });
 
         Cache::forget('op_selects');
-        Myhelp::EscribirEnLog($this, 'STORE:Productos EXITOSO', 'Producto id:' . $Producto->id . ' | ' . $Producto->Codigo_interno, false);
+        $this->productosCache->invalidar();
+        Myhelp::EscribirEnLog($this, 'STORE:Productos EXITOSO', 'Producto id:'.$Producto->id.' | '.$Producto->Codigo_interno, false);
+
         return back()->with('success', __('app.label.created_successfully', ['name' => $Producto->Codigo_interno]));
     }
 
-    //! STORE - UPDATE - DELETE
-    //! STORE functions
+    // ! STORE - UPDATE - DELETE
+    // ! STORE functions
 
-    public function create() {
-    }
+    public function create() {}
 
-    //fin store functions
+    // fin store functions
 
-    public function show($id) {
-    }
+    public function show($id) {}
 
-    public function edit($id) {
-    }
+    public function edit($id) {}
 
-    public function update(Request $request, $id): RedirectResponse {
+    public function update(Request $request, $id): RedirectResponse
+    {
         $permissions = Myhelp::EscribirEnLog($this, ' Begin UPDATE:Productos');
 
         $datos = $request->validate($this->reglasProducto());
         $Producto = Producto::findOrFail($id);
 
         $materiales = collect($datos['materiales'] ?? [])
-            ->filter(fn ($fila) => !empty($fila['material_componente_id']))
+            ->filter(fn ($fila) => ! empty($fila['material_componente_id']))
             ->values()
             ->all();
         unset($datos['materiales']);
@@ -417,7 +382,7 @@ class ProductoController extends Controller {
         unset($datos['procesos']);
         // Como con los materiales de la ficha: si el formulario envía la zona
         // bloqueada (lista vacía), los procesos registrados se conservan.
-        $editaProcesos = !empty($procesos);
+        $editaProcesos = ! empty($procesos);
 
         if (in_array(trim((string) ($datos['Control_de_variante'] ?? '')), self::CONTROLES_SIN_TALLA, true)) {
             $datos['Opciones'] = '';
@@ -430,14 +395,14 @@ class ProductoController extends Controller {
             $datos[$campo] = (string) ($datos[$campo] ?? '');
         }
         $datos['Estado'] = ($datos['Estado'] ?? '') === '' ? 1 : (int) $datos['Estado'];
-        foreach (['costo_anticipado', 'precio_venta_producto'] as $campo) {
+        foreach (['costo_anticipado', 'precio_venta_producto', 'precio_real'] as $campo) {
             if (($datos[$campo] ?? null) === '') {
                 $datos[$campo] = null;
             }
         }
 
         DB::transaction(function () use ($Producto, $datos, $materiales, $editaTallas, $tallas, $editaProcesos, $procesos) {
-            $Producto->update(Arr::only($datos, (new Producto())->getFillable()));
+            $Producto->update(Arr::only($datos, (new Producto)->getFillable()));
 
             if ($editaTallas) {
                 $this->sincronizarDistribucionesPorTalla($Producto, $tallas);
@@ -452,11 +417,11 @@ class ProductoController extends Controller {
 
             // La ficha solo se toca si el formulario envía materiales; el servicio
             // bloquea la edición cuando el producto está en una OP activa.
-            if (!empty($materiales)) {
+            if (! empty($materiales)) {
                 $ficha = $Producto->fichaTecnica()->first();
                 $this->fichaTecnicaService->guardar([
-                    'nombre'     => $ficha?->nombre ?: trim(($datos['Titulo_Shopify'] ?? '') ?: ($datos['Codigo_interno'] ?? '')),
-                    'productos'  => [$Producto->id],
+                    'nombre' => $ficha?->nombre ?: trim(($datos['Titulo_Shopify'] ?? '') ?: ($datos['Codigo_interno'] ?? '')),
+                    'productos' => [$Producto->id],
                     'materiales' => $materiales,
                 ], $ficha);
             }
@@ -467,7 +432,9 @@ class ProductoController extends Controller {
         });
 
         Cache::forget('op_selects');
-        Myhelp::EscribirEnLog($this, 'UPDATE:Productos EXITOSO', 'Producto id:' . $Producto->id . ' | ' . $Producto->Codigo_interno, false);
+        $this->productosCache->invalidar();
+        Myhelp::EscribirEnLog($this, 'UPDATE:Productos EXITOSO', 'Producto id:'.$Producto->id.' | '.$Producto->Codigo_interno, false);
+
         return back()->with('success', __('app.label.updated_successfully2', ['nombre' => $Producto->Codigo_interno]));
     }
 
@@ -491,11 +458,11 @@ class ProductoController extends Controller {
         $precioVenta = CostoMaterialOpService::precioVentaAutomatico($coste);
 
         $Producto->forceFill([
-            'coste_produccion'          => $coste,
+            'coste_produccion' => $coste,
             'coste_produccion_promedio' => $porMetodo['promedio'],
-            'coste_produccion_ultimo'   => $porMetodo['ultimo'],
-            'precio_venta_producto'     => $precioVenta,
-            'ganancia_producto'         => round($precioVenta - $coste, 2),
+            'coste_produccion_ultimo' => $porMetodo['ultimo'],
+            'precio_venta_producto' => $precioVenta,
+            'ganancia_producto' => round($precioVenta - $coste, 2),
         ])->saveQuietly();
     }
 
@@ -504,7 +471,8 @@ class ProductoController extends Controller {
      *
      * @return array<int, string>
      */
-    private function fotosDisponibles(): array {
+    private function fotosDisponibles(): array
+    {
         return collect(Storage::disk('public')->files('produc_photos'))
             ->map(fn (string $ruta) => basename($ruta))
             ->sort(SORT_NATURAL | SORT_FLAG_CASE)
@@ -515,40 +483,42 @@ class ProductoController extends Controller {
     /**
      * Reglas de validación del producto, compartidas por alta y edición.
      */
-    private function reglasProducto(): array {
+    private function reglasProducto(): array
+    {
         return [
-            'Codigo_interno'       => ['required', 'string', 'max:255'],
-            'Titulo_Shopify'       => ['required', 'string', 'max:255'],
-            'ID_producto_Shopify'  => ['nullable', 'string', 'max:255'],
-            'Categoria_original'   => ['nullable', 'string', 'max:255'],
-            'Familia_normalizada'  => ['nullable', 'string', 'max:255'],
-            'Control_de_variante'  => ['nullable', 'string', 'max:255'],
-            'Opciones'             => ['nullable', 'string', 'max:255'],
-            'Estado'               => ['nullable', 'integer', 'in:0,1'],
-            'Observaciones'        => ['nullable', 'string', 'max:255'],
-            'descripcion'          => ['nullable', 'string', 'max:5000'],
-            'instrucciones'        => ['nullable', 'string', 'max:5000'],
+            'Codigo_interno' => ['required', 'string', 'max:255'],
+            'Titulo_Shopify' => ['required', 'string', 'max:255'],
+            'ID_producto_Shopify' => ['nullable', 'string', 'max:255'],
+            'Categoria_original' => ['nullable', 'string', 'max:255'],
+            'Familia_normalizada' => ['nullable', 'string', 'max:255'],
+            'Control_de_variante' => ['nullable', 'string', 'max:255'],
+            'Opciones' => ['nullable', 'string', 'max:255'],
+            'Estado' => ['nullable', 'integer', 'in:0,1'],
+            'Observaciones' => ['nullable', 'string', 'max:255'],
+            'descripcion' => ['nullable', 'string', 'max:5000'],
+            'instrucciones' => ['nullable', 'string', 'max:5000'],
             // Fotos por ángulo: el nombre del archivo dentro de produc_photos.
-            'foto_frente'          => ['nullable', 'string', 'max:255'],
-            'foto_perfil'          => ['nullable', 'string', 'max:255'],
-            'foto_trasera'         => ['nullable', 'string', 'max:255'],
-            'foto_superior'        => ['nullable', 'string', 'max:255'],
-            'costo_anticipado'      => ['nullable', 'numeric', 'min:0'],
-            'precio_venta_producto'      => ['nullable', 'numeric', 'min:0'],
+            'foto_frente' => ['nullable', 'string', 'max:255'],
+            'foto_perfil' => ['nullable', 'string', 'max:255'],
+            'foto_trasera' => ['nullable', 'string', 'max:255'],
+            'foto_superior' => ['nullable', 'string', 'max:255'],
+            'costo_anticipado' => ['nullable', 'numeric', 'min:0'],
+            'precio_venta_producto' => ['nullable', 'numeric', 'min:0'],
+            'precio_real' => ['nullable', 'numeric', 'min:0'],
             // Ficha técnica (opcional): se registra junto al producto.
-            'materiales'           => ['nullable', 'array'],
+            'materiales' => ['nullable', 'array'],
             'materiales.*.material_componente_id' => ['required', 'integer', 'exists:materials,id'],
-            'materiales.*.consumo_estandar'       => ['required', 'numeric', 'min:0'],
-            'materiales.*.unidad_medida'          => ['nullable', 'string', 'max:255'],
+            'materiales.*.consumo_estandar' => ['required', 'numeric', 'min:0'],
+            'materiales.*.unidad_medida' => ['nullable', 'string', 'max:255'],
             'materiales.*.costo_asociado_teorico' => ['nullable', 'numeric', 'min:0'],
             // Procesos del producto: su suma × la cantidad define el costo de
             // proceso de la OP.
-            'procesos'             => ['nullable', 'array', 'max:50'],
-            'procesos.*.nombre'    => ['required', 'string', 'max:255'],
+            'procesos' => ['nullable', 'array', 'max:50'],
+            'procesos.*.nombre' => ['required', 'string', 'max:255'],
             'procesos.*.coste_proceso' => ['nullable', 'numeric', 'min:0'],
             // Tallas derivadas del control de variante (alta y edición).
-            'tallas'               => ['nullable', 'array', 'max:50'],
-            'tallas.*'             => ['required', 'string', 'max:20'],
+            'tallas' => ['nullable', 'array', 'max:50'],
+            'tallas.*' => ['required', 'string', 'max:20'],
         ];
     }
 
@@ -558,7 +528,8 @@ class ProductoController extends Controller {
      * @param  mixed  $tallas
      * @return array<int, string>
      */
-    private function normalizarTallas($tallas): array {
+    private function normalizarTallas($tallas): array
+    {
         return collect(is_array($tallas) ? $tallas : [])
             ->map(fn ($talla) => trim((string) $talla))
             ->filter(fn ($talla) => $talla !== '')
@@ -581,7 +552,8 @@ class ProductoController extends Controller {
      *
      * @return list<array{nombre: string, coste_proceso: mixed}>
      */
-    private function procesosDesdeRequest(array $datos): array {
+    private function procesosDesdeRequest(array $datos): array
+    {
         return collect($datos['procesos'] ?? [])
             ->filter(fn ($fila) => trim((string) ($fila['nombre'] ?? '')) !== '')
             ->values()
@@ -592,7 +564,8 @@ class ProductoController extends Controller {
      * Reemplaza los procesos del producto sincronizando el pivote: el proceso
      * se reutiliza del catálogo por su nombre y el coste se guarda en el pivote.
      */
-    private function sincronizarProcesos(Producto $Producto, array $procesos): void {
+    private function sincronizarProcesos(Producto $Producto, array $procesos): void
+    {
         $sincronizar = [];
 
         foreach ($procesos as $fila) {
@@ -611,7 +584,8 @@ class ProductoController extends Controller {
         $Producto->procesos()->sync($sincronizar);
     }
 
-    private function sincronizarDistribucionesPorTalla(Producto $Producto, array $tallas): void {
+    private function sincronizarDistribucionesPorTalla(Producto $Producto, array $tallas): void
+    {
         $registradas = $Producto->distribucionesPorTallas()
             ->get()
             ->keyBy(fn ($distribucion) => trim((string) $distribucion->talla));
@@ -638,12 +612,13 @@ class ProductoController extends Controller {
      * actualiza las filas que traen id (solo talla y cantidad planificada),
      * crea+vincula las nuevas y desvincula (sin borrar) las que ya no vienen.
      */
-    public function syncDistribucion(Request $request, $id): RedirectResponse {
+    public function syncDistribucion(Request $request, $id): RedirectResponse
+    {
         $permissions = Myhelp::EscribirEnLog($this, ' Begin SYNC-DISTRIBUCION:Productos');
         DB::beginTransaction();
 
         $Producto = Producto::findOrFail($id);
-        
+
         // Snapshot del estado actual para historial
         $estadoAnterior = $Producto->distribucionesPorTallas()
             ->get()
@@ -654,32 +629,32 @@ class ProductoController extends Controller {
             ])
             ->keyBy('id')
             ->toArray();
-        
+
         $conservados = [];
         foreach ($request->input('distribucion_tallas', []) as $talla) {
-            if (!empty($talla['id'])) {
+            if (! empty($talla['id'])) {
                 $distribucion = Distribucion_por_tallas::find($talla['id']);
                 if ($distribucion) {
                     $datosAnteriores = [
                         'talla' => $distribucion->talla,
                         'cantidad_planificada' => $distribucion->cantidad_planificada,
                     ];
-                    
+
                     $nuevaTalla = $talla['talla'] ?? $distribucion->talla;
                     $nuevaCantidad = (int) ($talla['cantidad_planificada'] ?? 0);
-                    
+
                     // Detectar cambios para historial
-                    $huboCambios = $distribucion->talla !== $nuevaTalla 
+                    $huboCambios = $distribucion->talla !== $nuevaTalla
                         || $distribucion->cantidad_planificada !== $nuevaCantidad;
-                    
+
                     $distribucion->update([
                         'talla' => $nuevaTalla,
                         'cantidad_planificada' => $nuevaCantidad,
                     ]);
-                    
+
                     // Registrar en historial si hubo cambios
                     if ($huboCambios) {
-                        \App\Models\ProductoTallasHistory::registrar(
+                        ProductoTallasHistory::registrar(
                             $Producto->id,
                             $nuevaTalla,
                             $nuevaCantidad,
@@ -688,9 +663,10 @@ class ProductoController extends Controller {
                             ['talla' => $nuevaTalla, 'cantidad_planificada' => $nuevaCantidad]
                         );
                     }
-                    
+
                     $conservados[] = $distribucion->id;
                 }
+
                 continue;
             }
             if (empty($talla['talla']) && empty($talla['cantidad_planificada'])) {
@@ -703,9 +679,9 @@ class ProductoController extends Controller {
                 'cantidad_planificada' => (int) ($talla['cantidad_planificada'] ?? 0),
             ]);
             $conservados[] = $nueva->id;
-            
+
             // Registrar creación en historial
-            \App\Models\ProductoTallasHistory::registrar(
+            ProductoTallasHistory::registrar(
                 $Producto->id,
                 $nueva->talla,
                 $nueva->cantidad_planificada,
@@ -714,13 +690,13 @@ class ProductoController extends Controller {
                 ['talla' => $nueva->talla, 'cantidad_planificada' => $nueva->cantidad_planificada]
             );
         }
-        
+
         // Detectar tallas eliminadas (desvinculadas) para historial
         $idsAnteriores = array_keys($estadoAnterior);
         $eliminadas = array_diff($idsAnteriores, $conservados);
         foreach ($eliminadas as $idEliminado) {
             $distribucionEliminada = $estadoAnterior[$idEliminado];
-            \App\Models\ProductoTallasHistory::registrar(
+            ProductoTallasHistory::registrar(
                 $Producto->id,
                 $distribucionEliminada['talla'],
                 $distribucionEliminada['cantidad_planificada'],
@@ -729,11 +705,13 @@ class ProductoController extends Controller {
                 null
             );
         }
-        
+
         $Producto->distribucionesPorTallas()->sync($conservados);
 
         DB::commit();
-        Myhelp::EscribirEnLog($this, 'SYNC-DISTRIBUCION:Productos EXITOSO', 'Producto id:' . $Producto->id . ' | ' . $Producto->Codigo_interno, false);
+        $this->productosCache->invalidar();
+        Myhelp::EscribirEnLog($this, 'SYNC-DISTRIBUCION:Productos EXITOSO', 'Producto id:'.$Producto->id.' | '.$Producto->Codigo_interno, false);
+
         return back()->with('success', __('app.label.updated_successfully2', ['nombre' => $Producto->Codigo_interno]));
     }
 
@@ -743,7 +721,7 @@ class ProductoController extends Controller {
     public function tallasHistory($id)
     {
         $producto = Producto::findOrFail($id);
-        $historial = \App\Models\ProductoTallasHistory::porProducto($producto->id, 50);
+        $historial = ProductoTallasHistory::porProducto($producto->id, 50);
 
         return response()->json([
             'producto' => [
@@ -758,28 +736,31 @@ class ProductoController extends Controller {
     /**
      * Remove the specified resource from storage.
      *
-     * @param int $id
-     * @return \Illuminate\Http\RedirectResponse
+     * @param  int  $id
+     * @return RedirectResponse
      */
-
-    public function destroy($Productoid) {
+    public function destroy($Productoid)
+    {
         $permissions = Myhelp::EscribirEnLog($this, 'DELETE:Productos');
         $Producto = Producto::find($Productoid);
         $elnombre = $Producto->nombre;
         $Producto->delete();
-        Myhelp::EscribirEnLog($this, 'DELETE:Productos', 'Producto id:' . $Producto->id . ' | ' . $Producto->nombre . ' borrado', false);
+        Myhelp::EscribirEnLog($this, 'DELETE:Productos', 'Producto id:'.$Producto->id.' | '.$Producto->nombre.' borrado', false);
+
         return back()->with('success', __('app.label.deleted_successfully', ['name' => $elnombre]));
     }
 
     public function destroyBulk(DestroyBulkProductoRequest $request): JsonResponse|RedirectResponse
     {
         $resultado = $this->productoService->eliminarMasivo($request->validated()['ids']);
+        $this->productosCache->invalidar();
         if ($request->wantsJson()) {
             return response()->json($resultado);
         }
+
         return back()->with('bulk_result', $resultado);
     }
-    //FIN : STORE - UPDATE - DELETE
+    // FIN : STORE - UPDATE - DELETE
 
     // ─────────────────────────────────────────────────────────
     //  CARGA MASIVA DESDE EXCEL (general, sin FK)
@@ -805,7 +786,7 @@ class ProductoController extends Controller {
 
         // 3. Verificación de firma de bytes (magic bytes del ZIP/OOXML: PK\x03\x04)
         $handle = fopen($archivo->getRealPath(), 'rb');
-        $magic  = fread($handle, 4);
+        $magic = fread($handle, 4);
         fclose($handle);
         if ($magic !== "PK\x03\x04") {
             return back()->with('error', 'El archivo no tiene un formato XLSX válido.');
@@ -820,7 +801,8 @@ class ProductoController extends Controller {
             $spreadsheet->disconnectWorksheets();
         } catch (\Throwable $e) {
             Myhelp::EscribirEnLog($this, 'uploadExcel ERROR lectura', $e->getMessage());
-            return back()->with('error', 'No se pudo leer el archivo: ' . $e->getMessage());
+
+            return back()->with('error', 'No se pudo leer el archivo: '.$e->getMessage());
         }
 
         try {
@@ -828,6 +810,7 @@ class ProductoController extends Controller {
             $resultado = $this->excelProductos->importar($lectura['registros'], $request->user()?->id);
         } catch (\Throwable $e) {
             Myhelp::EscribirEnLog($this, 'uploadExcel ERROR', $e->getMessage());
+
             return back()->with('error', $e->getMessage());
         }
 
@@ -835,12 +818,11 @@ class ProductoController extends Controller {
 
         $avisoIgnoradas = empty($lectura['ignoradas'])
             ? ''
-            : ' Columnas ignoradas (encabezado no reconocido): ' . implode(', ', $lectura['ignoradas']) . '.';
+            : ' Columnas ignoradas (encabezado no reconocido): '.implode(', ', $lectura['ignoradas']).'.';
 
         return back()->with(
             'success',
             "Importación completada: {$resultado['creados']} creado(s), {$resultado['actualizados']} actualizado(s).{$avisoIgnoradas}"
         );
     }
-
 }

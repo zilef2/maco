@@ -32,6 +32,7 @@ class ProductoTest extends TestCase
             'Opciones' => 'S,M',
             'Estado' => 1,
             'precio_venta_producto' => 100,
+            'precio_real' => 85000,
             'tallas' => ['S', 'M'],
             'materiales' => [[
                 'material_componente_id' => $componente->id,
@@ -45,6 +46,7 @@ class ProductoTest extends TestCase
 
         $producto = Producto::where('Codigo_interno', 'PROD-TEST-001')->firstOrFail();
         $this->assertSame('Producto de prueba', $producto->Titulo_Shopify);
+        $this->assertEquals(85000, $producto->precio_real);
         $this->assertSame(2, $producto->distribucionesPorTallas()->count());
         $this->assertEqualsCanonicalizing(
             ['S', 'M'],
@@ -65,5 +67,15 @@ class ProductoTest extends TestCase
             'consumo_estandar' => 2,
             'costo_asociado_teorico' => 12,
         ]);
+
+        $response = $this->actingAs($user)->put(route('Producto.update', $producto->id), [
+            'Codigo_interno' => 'PROD-TEST-001',
+            'Titulo_Shopify' => 'Producto de prueba',
+            'Estado' => 1,
+            'precio_real' => 90000,
+        ]);
+
+        $response->assertSessionHasNoErrors();
+        $this->assertEquals(90000, $producto->fresh()->precio_real);
     }
 }

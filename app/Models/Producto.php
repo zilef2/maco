@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Events\ProductosCambiados;
 use Database\Factories\ProductoFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -30,17 +31,37 @@ class Producto extends Model
         'foto_superior',
         'costo_anticipado',
         'precio_venta_producto',
+        'precio_real',
     ];
 
     /** Fotos del producto por ángulo: la columna guarda el archivo de la carpeta produc_photos. */
     public const FOTOS = [
-        'foto_frente'   => 'Frontal',
-        'foto_perfil'   => 'Perfil',
-        'foto_trasera'  => 'Trasera',
+        'foto_frente' => 'Frontal',
+        'foto_perfil' => 'Perfil',
+        'foto_trasera' => 'Trasera',
         'foto_superior' => 'Superior',
     ];
 
     protected $appends = ['fotos'];
+
+    /**
+     * El Index de Productos vive en caché, y la caché se corta sola con el
+     * listener de este evento (invalida la versión y programa la recarga en la
+     * cola, una vez por tanda). Se dispara desde el modelo para que ninguna
+     * ruta de escritura tenga que acordarse de avisar.
+     */
+    protected static function booted(): void
+    {
+        static::created(function (Producto $producto): void {
+            event(new ProductosCambiados('creado', $producto->id));
+        });
+        static::updated(function (Producto $producto): void {
+            event(new ProductosCambiados('actualizado', $producto->id));
+        });
+        static::deleted(function (Producto $producto): void {
+            event(new ProductosCambiados('eliminado', $producto->id));
+        });
+    }
 
     public function getFotosAttribute(): array
     {
@@ -49,10 +70,10 @@ class Producto extends Model
                 $archivo = trim((string) ($this->attributes[$campo] ?? ''));
 
                 return [
-                    'campo'    => $campo,
+                    'campo' => $campo,
                     'etiqueta' => $etiqueta,
-                    'archivo'  => $archivo ?: null,
-                    'url'      => $archivo ? '/storage/produc_photos/' . rawurlencode($archivo) : null,
+                    'archivo' => $archivo ?: null,
+                    'url' => $archivo ? '/storage/produc_photos/'.rawurlencode($archivo) : null,
                 ];
             })
             ->values()

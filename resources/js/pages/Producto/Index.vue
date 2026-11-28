@@ -4,7 +4,7 @@ import DataPagination from '@/components/DataPagination.vue';
 import PrimaryButton from '@/components/PrimaryButton.vue';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Head, Link, router } from '@inertiajs/vue3';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import {
     ArrowPathIcon,
@@ -36,15 +36,24 @@ import ModalDependenciasProducto from '@/pages/Producto/ModalDependenciasProduct
 import { zilef_nuber_format } from '@/global.ts';
 
 const props = defineProps({
-    productos: { type: Array as () => any[], default: () => [] },
-    total: Number,
+    // El listado ya no viaja en la respuesta inicial: se pide por bloques a
+    // Producto.lote(). `productos` queda solo por compatibilidad con llamadas
+    // antiguas a esta página.
+    productos: { type: Array as () => any[], default: undefined },
+    total: { type: Number, default: 0 },
+    // `inicial` y `lote`: de cuántos en cuántos se baja el listado.
+    carga: { type: Object as () => any, default: () => ({}) },
+    // Versión del listado en el servidor. Si cambia, la copia del navegador
+    // (localStorage) queda vieja y se descarta.
+    cache_version: { type: Number, default: 0 },
     breadcrumbs: { type: Array as () => Array<{ label?: string; href?: string }>, default: () => [] },
     perPage: Number,
     title: String,
     numberPermissions: Number,
     losSelect: Object,
-    titulos: Array,
     fotos_disponibles: { type: Array as () => string[], default: () => [] },
+    // Catálogo liviano para los modales de venta y alta (llega diferido).
+    catalogoVenta: { type: Array as () => any[], default: () => [] },
     // 1 = promedio de los precios del material; 2 = su último precio. Decide
     // cuál de los dos costes del formulario es el vigente.
     metodo_costos: { type: Number, default: 1 },
@@ -54,12 +63,160 @@ const props = defineProps({
 const breadcrumbCollapsed = ref(false);
 
 /* --------------------------------------------------------------------------
- * Tabla 100% en cliente: los productos llegan una sola vez y aquí se buscan,
- * filtran, ordenan y paginan sin volver al backend. Solo las acciones de
- * cada fila (tallas, editar, eliminar, cargar Excel) hablan con él.
+ * Tabla 100% en cliente con carga por bloques.
+ *
+ * La vista abre al instante (esqueleto) y el listado se pide de 10 en 10 a
+ * Producto.lote(). Buscar, filtrar, ordenar y paginar es todo local. La copia
+ * de lo ya cargado se guarda en localStorage junto con la versión del listado:
+ * al volver a esta vista se pinta al instante y, si la versión no cambió, no se
+ * vuelve a pedir nada. Cuando un producto cambia, el servidor sube la versión y
+ * la próxima entrada descarta la copia y refresca.
  * ------------------------------------------------------------------------ */
 
-const filas = computed<any[]>(() => props.productos ?? []);
+const TAMANO_BLOQUE = Math.max(1, Number(props.carga?.lote) || 10);
+const CLAVE_CACHE = 'productos_index_cache_v1';
+/** Tope de filas guardadas en localStorage para no agotar la cuota. */
+const MAX_FILAS_CACHE = 400;
+
+type CacheProductos = {
+    version: number;
+    total: number;
+    filas: any[];
+    guardadoEn: number;
+};
+
+const leerCache = (): CacheProductos | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+        const raw = localStorage.getItem(CLAVE_CACHE);
+        if (!raw) return null;
+        const cache = JSON.parse(raw) as CacheProductos;
+        if (Number(cache?.version) !== Number(props.cache_version)) return null;
+        if (!Array.isArray(cache?.filas)) return null;
+        return cache;
+    } catch {
+        return null;
+    }
+};
+
+// Se lee en el setup, no en onMounted: así la primera pintura ya trae las filas
+// guardadas y no se alcanza a ver el esqueleto.
+const cacheInicial = leerCache();
+
+const filas = ref<any[]>([...(cacheInicial?.filas ?? [])]);
+const totalServidor = ref(Number(cacheInicial?.total ?? props.total ?? filas.value.length));
+const cargandoResto = ref(false);
+const cargandoInicial = ref(!(cacheInicial?.filas?.length));
+
+/** Tanda en curso: si los props cambian a mitad, la descarga anterior se descarta. */
+let tanda = 0;
+
+let guardadoPendiente: ReturnType<typeof setTimeout> | null = null;
+
+const guardarCache = () => {
+    if (typeof window === 'undefined') return;
+    if (guardadoPendiente) clearTimeout(guardadoPendiente);
+
+    // Se escribe con retraso: cada bloque no tiene que bloquear el hilo con un
+    // JSON.stringify grande.
+    guardadoPendiente = setTimeout(() => {
+        try {
+            const cache: CacheProductos = {
+                version: Number(props.cache_version),
+                total: totalServidor.value,
+                filas: filas.value.slice(0, MAX_FILAS_CACHE),
+                guardadoEn: Date.now(),
+            };
+            localStorage.setItem(CLAVE_CACHE, JSON.stringify(cache));
+        } catch {
+            // Cuota llena o modo privado: la vista sigue funcionando en memoria.
+        }
+    }, 250);
+};
+
+const limpiarCache = () => {
+    if (typeof window === 'undefined') return;
+    try {
+        localStorage.removeItem(CLAVE_CACHE);
+    } catch {}
+};
+
+const cargarResto = async (desde = filas.value.length) => {
+    const mia = ++tanda;
+    cargandoResto.value = filas.value.length < totalServidor.value;
+
+    try {
+        let cursor = Math.max(0, desde);
+
+        while (mia === tanda && cursor < totalServidor.value) {
+            const respuesta = await fetch(
+                `${route('Producto.lote')}?desde=${cursor}&limite=${TAMANO_BLOQUE}`,
+                {
+                    headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
+                    credentials: 'same-origin',
+                },
+            );
+
+            if (!respuesta.ok) break;
+
+            const payload = await respuesta.json();
+            if (mia !== tanda) return;
+
+            const nuevos = (payload?.productos ?? []) as any[];
+            totalServidor.value = Number(payload?.total ?? totalServidor.value);
+
+            if (nuevos.length === 0) break;
+
+            const vistos = new Set(filas.value.map((producto: any) => producto.id));
+            const limpios = nuevos.filter((producto: any) => !vistos.has(producto.id));
+            filas.value = [...filas.value, ...limpios];
+            cursor += nuevos.length;
+
+            // Ya hay datos en pantalla: se apaga el esqueleto inicial y se
+            // guarda la copia del navegador.
+            cargandoInicial.value = false;
+            guardarCache();
+
+            if (nuevos.length < TAMANO_BLOQUE) break;
+        }
+    } catch {
+        // Sin el resto de la lista la tabla sigue sirviendo; recargando se intenta.
+    } finally {
+        if (mia === tanda) {
+            cargandoResto.value = false;
+            cargandoInicial.value = false;
+        }
+    }
+};
+
+const reiniciarListado = () => {
+    tanda++;
+    filas.value = [];
+    totalServidor.value = Number(props.total ?? 0);
+    cargandoInicial.value = true;
+    cargarResto(0);
+};
+
+onMounted(() => {
+    // Con una copia completa no se pide nada: la versión garantiza que no está
+    // vieja. Si quedó a medias, se retoma desde donde iba.
+    if (!cacheInicial?.filas?.length) {
+        reiniciarListado();
+    } else if (filas.value.length < totalServidor.value) {
+        cargarResto(filas.value.length);
+    }
+});
+
+// La versión cambia cuando alguien escribe un producto (esta pestaña u otra):
+// la copia del navegador queda vieja y hay que volver a bajar los bloques.
+watch(
+    () => props.cache_version,
+    (nueva, vieja) => {
+        if (Number(nueva) === Number(vieja)) return;
+        limpiarCache();
+        reiniciarListado();
+    },
+);
 
 const obtenerFiltrosGuardados = () => {
     try {
@@ -464,7 +621,7 @@ const ordenadas = computed(() => {
 
 const totalFiltrado = computed(() => ordenadas.value.length);
 const totalRegistros = computed(() => totalFiltrado.value);
-const totalProductos = computed(() => filas.value.length);
+const totalProductos = computed(() => Math.max(totalServidor.value, filas.value.length));
 const paginas = computed(() => Math.max(1, Math.ceil(totalFiltrado.value / porPagina.value)));
 const paginaActual = computed(() => Math.min(pagina.value, paginas.value));
 const ultimaPagina = computed(() => paginas.value);
@@ -614,7 +771,20 @@ router.on('finish', () => {
 });
 
 const recargar = () => {
-    router.reload({ only: ['productos', 'total', 'perPage'], preserveScroll: true });
+    // Se descarta la copia local y se piden de nuevo total y versión. Si la
+    // versión cambió, el watcher reinicia; si no cambió, se reinicia aquí.
+    limpiarCache();
+    const versionAntes = Number(props.cache_version);
+
+    router.reload({
+        only: ['total', 'cache_version', 'carga'],
+        preserveScroll: true,
+        onSuccess: () => {
+            if (Number(props.cache_version) === versionAntes) {
+                reiniciarListado();
+            }
+        },
+    });
 };
 </script>
 
@@ -657,6 +827,11 @@ const recargar = () => {
                             <span v-if="totalRegistros !== visibles.length" class="tabular-nums">
                                 <span class="font-medium text-foreground">{{ visibles.length }}</span>
                                 en esta página
+                            </span>
+                            <span v-if="cargandoResto"
+                                class="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                                <ArrowPathIcon class="h-3 w-3 animate-spin" />
+                                <span class="tabular-nums">cargando {{ filas.length }} de {{ totalProductos }}</span>
                             </span>
                             <span v-if="hayFiltros"
                                 class="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground">
@@ -870,7 +1045,7 @@ const recargar = () => {
                             </tr>
                         </thead>
 
-                        <tbody v-if="cargando">
+                        <tbody v-if="cargando || cargandoInicial">
                             <tr v-for="n in 8" :key="'skeleton-' + n" class="border-b border-border/60">
                                 <td :colspan="columnas.length + 1" class="px-4 py-3">
                                     <div class="flex items-center gap-4">
@@ -1054,6 +1229,18 @@ const recargar = () => {
                         <tbody v-else>
                             <tr>
                                 <td :colspan="columnas.length + 1" class="px-6 py-16">
+                                    <!-- El filtro no casó con lo descargado hasta ahora:
+                                         mientras baja el resto, filas falsas en vez de una
+                                         tabla hueca. -->
+                                    <div v-if="cargandoResto" aria-hidden="true"
+                                        class="mx-auto mb-8 max-w-3xl space-y-2.5">
+                                        <div v-for="n in 4" :key="n" class="flex items-center gap-3">
+                                            <span class="h-3.5 w-8 shrink-0 animate-pulse rounded bg-muted" />
+                                            <span class="h-3.5 w-40 animate-pulse rounded bg-muted" />
+                                            <span class="ml-auto h-3.5 w-16 animate-pulse rounded bg-muted/70" />
+                                            <span class="h-3.5 w-16 animate-pulse rounded bg-muted/70" />
+                                        </div>
+                                    </div>
                                     <div class="mx-auto flex max-w-sm flex-col items-center text-center">
                                         <div
                                             class="flex h-12 w-12 items-center justify-center rounded-full border border-border bg-muted/60">
@@ -1061,21 +1248,29 @@ const recargar = () => {
                                             <CubeIcon v-else class="h-5 w-5 text-muted-foreground" />
                                         </div>
                                         <h3 class="mt-4 text-sm font-semibold text-foreground">
-                                            {{ hayFiltros ? 'No hay productos que coincidan' : 'Aún no hay productos' }}
+                                            {{
+                                                cargandoResto
+                                                    ? 'Cargando productos…'
+                                                    : hayFiltros
+                                                        ? 'No hay productos que coincidan'
+                                                        : 'Aún no hay productos'
+                                            }}
                                         </h3>
                                         <p class="mt-1 text-sm text-muted-foreground">
                                             {{
-                                                hayFiltros
-                                                    ? 'Ajusta los filtros o límpialos para ver más resultados.'
-                                                    : 'Crea el primer producto o carga un Excel para empezar.'
+                                                cargandoResto
+                                                    ? 'La lista se completa en segundo plano; busca o filtra mientras tanto.'
+                                                    : hayFiltros
+                                                        ? 'Ajusta los filtros o límpialos para ver más resultados.'
+                                                        : 'Crea el primer producto o carga un Excel para empezar.'
                                             }}
                                         </p>
-                                        <button v-if="hayFiltros" type="button" @click="limpiarFiltros"
+                                        <button v-if="hayFiltros && !cargandoResto" type="button" @click="limpiarFiltros"
                                             class="mt-4 inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-sm transition hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
                                             <XMarkIcon class="h-3.5 w-3.5" />
                                             Limpiar filtros
                                         </button>
-                                        <PrimaryButton v-else-if="can(['create Producto'])" type="button" class="mt-4"
+                                        <PrimaryButton v-else-if="!cargandoResto && can(['create Producto'])" type="button" class="mt-4"
                                             @click="data.createOpen = true">
                                             <PlusIcon class="mr-1.5 h-4 w-4" />
                                             Crear el primer producto
@@ -1154,11 +1349,11 @@ const recargar = () => {
         <ImportarProductoModal :show="data.importOpen" @close="data.importOpen = false" />
 
         <VentaProductos v-if="can(['create Venta', 'create Producto'])" :show="data.ventaOpen"
-            :productos="props.productos" @close="data.ventaOpen = false" @saved="recargar" />
+            :productos="props.catalogoVenta" @close="data.ventaOpen = false" @saved="recargar" />
 
         <Create v-if="can(['create Producto'])" :numberPermissions="props.numberPermissions" :titulos="titulos"
             :show="data.createOpen" @close="data.createOpen = false" :title="props.title"
-            :losSelect="props.losSelect" :productos="props.productos" :metodoCostos="props.metodo_costos"
+            :losSelect="props.losSelect" :productos="props.catalogoVenta" :metodoCostos="props.metodo_costos"
             :metodoCostosLabel="props.metodo_costos_label" :fotosDisponibles="props.fotos_disponibles" />
 
         <Edit v-if="can(['update Producto'])" :titulos="titulos" :numberPermissions="props.numberPermissions"

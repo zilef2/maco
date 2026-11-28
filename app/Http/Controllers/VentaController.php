@@ -8,6 +8,7 @@ use App\Models\Distribucion_por_tallas;
 use App\Models\Producto;
 use App\Models\ProductoMovimiento;
 use App\Models\Venta;
+use App\Services\ProductoIndexCacheService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -17,6 +18,10 @@ use Inertia\Response;
 
 class VentaController extends Controller
 {
+    public function __construct(private ProductoIndexCacheService $productosCache)
+    {
+    }
+
     /**
      * Historial de ventas: cada fila de la página es una línea vendida
      * (producto y talla), con la venta a la que pertenece.
@@ -204,6 +209,7 @@ class VentaController extends Controller
             }
 
             DB::commit();
+            $this->productosCache->invalidar();
             Myhelp::EscribirEnLog(
                 $this,
                 'STORE:Venta EXITOSO',
