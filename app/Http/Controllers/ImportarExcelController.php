@@ -9,6 +9,7 @@ use App\Models\Parametro;
 use App\Services\ExcelFichasProductoService;
 use App\Services\ExcelImportacionTracker;
 use App\Services\ExcelMPPService;
+use App\Services\ExportarDatosExcelService;
 use App\Services\ImportacionExcelNotificador;
 use App\Services\PlantillasExcelService;
 use App\Services\RegistroErroresMpp;
@@ -31,6 +32,7 @@ class ImportarExcelController extends Controller
 
     public function __construct(
         protected PlantillasExcelService $plantillas,
+        protected ExportarDatosExcelService $exportador,
         protected ExcelImportacionTracker $tracker,
     ) {}
     /**
@@ -152,6 +154,11 @@ class ImportarExcelController extends Controller
                 'plantilla'           => $clave === 'mpp'
                     ? route('ImportarExcel.plantilla-mpp')
                     : route('ImportarExcel.plantilla', ['clave' => $clave]),
+                // Solo las tres entidades que se cargan completas tienen descarga
+                // de lo que ya está en la app: Productos, Materiales y Proveedores.
+                'datos'               => $this->exportador->puede($clave)
+                    ? route('ImportarExcel.datos', ['clave' => $clave])
+                    : null,
                 'verificacion'        => in_array($clave, VerificarImportacionService::ENTIDADES, true)
                     ? route('ImportarExcel.verificar')
                     : null,
@@ -202,6 +209,26 @@ class ImportarExcelController extends Controller
         return response()->streamDownload(function () use ($writer) {
             $writer->save('php://output');
         }, $this->plantillas->nombreArchivoMpp(), [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        ]);
+    }
+
+    /**
+     * Descarga los registros que ya están en la app de una entidad, con las
+     * columnas de su plantilla: el archivo se puede corregir y volver a subir.
+     */
+    public function descargarDatos(string $clave): StreamedResponse
+    {
+        Myhelp::EscribirEnLog($this, 'descargarDatos', $clave);
+
+        $writer = $this->exportador->escribir($clave);
+        if ($writer === null) {
+            abort(404, 'No hay descarga de datos para ' . $clave);
+        }
+
+        return response()->streamDownload(function () use ($writer) {
+            $writer->save('php://output');
+        }, $this->exportador->nombreArchivo($clave), [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ]);
     }

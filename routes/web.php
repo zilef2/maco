@@ -115,6 +115,8 @@ Route::middleware('auth', 'verified')->group(function () {
 	Route::post("/ImportarExcel/verificar", [\App\Http\Controllers\ImportarExcelController::class, 'verificar'])->name('ImportarExcel.verificar');
 	Route::get("/ImportarExcel/plantilla/{clave}", [\App\Http\Controllers\ImportarExcelController::class, 'descargarPlantilla'])->name('ImportarExcel.plantilla');
 	Route::get("/ImportarExcel/plantilla-mpp", [\App\Http\Controllers\ImportarExcelController::class, 'descargarPlantillaMpp'])->name('ImportarExcel.plantilla-mpp');
+	// Los datos que ya están en la app, con el formato de la tarjeta: solo Productos, Materiales y Proveedores.
+	Route::get("/ImportarExcel/datos/{clave}", [\App\Http\Controllers\ImportarExcelController::class, 'descargarDatos'])->name('ImportarExcel.datos');
 	Route::resource("/EstadoOpMaterial", \App\Http\Controllers\EstadoOpMaterialController::class);
 	// La merma no se registra a mano: es el «No recuperable» de la recepción de la OP.
 	Route::get("/Merma", [\App\Http\Controllers\MermaController::class, 'index'])->name('Merma.index');

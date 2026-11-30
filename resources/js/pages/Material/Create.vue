@@ -92,7 +92,7 @@ props.titulos.forEach((names: any) => {
 
 const camposNormales = printForm.filter((campo) => campo.type !== 'boolean');
 const camposBooleanos = printForm.filter(
-    (campo) => campo.type === 'boolean' && !['generico', 'maneja_color', 'maneja_otra_variante'].includes(campo.idd),
+    (campo) => campo.type === 'boolean' && !['generico', 'maneja_color', 'maneja_otra_variante', 'maneja_talla'].includes(campo.idd),
 );
 
 /** Qué es el material dentro de su familia: la base, un hijo o uno sin base. */
@@ -137,13 +137,13 @@ const camposOcultos = computed(() => [
     ...(esHijo.value ? camposDeLaBase : []),
 ]);
 
+/** `estado` se cambia desde el encabezado, siempre a la vista. */
 const camposVisibles = computed(() => camposNormales.filter(
-    (campo) => !camposOcultos.value.includes(campo.idd),
+    (campo) => !camposOcultos.value.includes(campo.idd) && campo.idd !== 'estado',
 ));
 
 const camposBooleanosVisibles = computed(() => camposBooleanos.filter(
-    (campo) => !(esBase.value && campo.idd === 'maneja_talla')
-        && !(esHijo.value && ['maneja_talla', 'material_procesado'].includes(campo.idd)),
+    (campo) => !(esHijo.value && campo.idd === 'material_procesado'),
 ));
 
 const hayProveedores = computed(() => (props.losSelect?.proveedor_habitual?.length || 0) > 0);
@@ -170,6 +170,85 @@ const puedeCrear = computed(() => (esBase.value
     || (hayProveedores.value && (!esHijo.value || Boolean(baseElegida.value))))
     && conflictosVariantes.value.length === 0);
 
+/* --------------------------------------------------------------------------
+ * Los dos códigos que forman el prefijo (COM-CAP) salen del diccionario de
+ * materiales: se eligen de la lista y traen su nombre largo — LFI es «Lona
+ * Fidenza Lafayette» —, así el nombre base se deduce del código base. «Otro»
+ * deja escribir uno nuevo, que queda registrado al guardar.
+ * ------------------------------------------------------------------------ */
+const OTRO_CODIGO = '__otro__';
+
+/** El campo que se quedó escribiendo a mano, aunque su código ya esté en la lista. */
+const codigoUi = reactive<Record<string, { escribiendo: boolean }>>({
+    codigo_categoria: { escribiendo: false },
+    codigo_base: { escribiendo: false },
+});
+
+/** A qué lista del diccionario pertenece cada campo. */
+const listaDeCodigo = (campo: string): string =>
+    (campo === 'codigo_categoria' ? 'codigos_categoria' : 'codigos_base');
+
+/** Las opciones guardadas, sin la de «Otro». */
+const codigosConocidos = (campo: string): any[] =>
+    (((props.losSelect?.[listaDeCodigo(campo)]) ?? []) as any[])
+        .map((codigo: any) => ({
+            valor: normalizarFragmentoCodigo(codigo?.abreviatura),
+            nombre: String(codigo?.nombre ?? '').trim(),
+        }))
+        .filter((codigo: any) => codigo.valor !== '')
+        .map((codigo: any) => ({ ...codigo, etiqueta: `${codigo.valor} — ${codigo.nombre}` }));
+
+const opcionesCodigo = (campo: string): any[] => [
+    ...codigosConocidos(campo),
+    { valor: OTRO_CODIGO, nombre: '', etiqueta: 'Otro: escribir un código nuevo' },
+];
+
+/** Cuándo toca mostrar la caja de texto en vez del selector. */
+const codigoEsOtro = (campo: string): boolean => {
+    if (codigoUi[campo].escribiendo) return true;
+
+    const disponibles = codigosConocidos(campo);
+    // Con el diccionario todavía en camino no hay nada que elegir: mejor el
+    // selector vacío que una caja que desaparece cuando bajan las listas.
+    if (!disponibles.length) return false;
+
+    const valor = normalizarFragmentoCodigo(form[campo]);
+
+    return valor !== '' && !disponibles.some((codigo: any) => codigo.valor === valor);
+};
+
+const elegirCodigo = (campo: string, opcion: any) => {
+    const valor = typeof opcion === 'string' ? opcion : (opcion?.valor ?? '');
+
+    if (valor === OTRO_CODIGO) {
+        form[campo] = '';
+        codigoUi[campo].escribiendo = true;
+
+        return;
+    }
+
+    codigoUi[campo].escribiendo = false;
+    form[campo] = valor;
+
+    const nombre = codigosConocidos(campo).find((codigo: any) => codigo.valor === valor)?.nombre ?? '';
+    if (nombre === '') return;
+
+    // El código arrastra su nombre largo: es la deducción del par.
+    if (campo === 'codigo_categoria') {
+        form.categoria = nombre;
+    } else {
+        form.nombre_base = nombre;
+    }
+};
+
+/** Volver a la lista: si el código escrito no está en el diccionario, se vacía. */
+const dejarDeEscribirCodigo = (campo: string) => {
+    const valor = normalizarFragmentoCodigo(form[campo]);
+
+    codigoUi[campo].escribiendo = false;
+    form[campo] = codigosConocidos(campo).some((codigo: any) => codigo.valor === valor) ? valor : '';
+};
+
 /** «S, M» en una celda de variante son dos valores, no uno (y «S, S» es uno solo). */
 const trozos = (texto: any): string[] => {
     const vistos = new Set<string>();
@@ -191,6 +270,16 @@ const valoresHijos = computed<Array<{ tipo: string; nombre: string }>>(() => [
     ...trozos(form.talla_tamano).map((nombre) => ({ tipo: 'talla', nombre })),
     ...trozos(form.color).map((nombre) => ({ tipo: 'color', nombre })),
 ]);
+
+/**
+ * «Maneja talla» no se digita: es consecuencia de escribir la talla, igual que
+ * lo decide el servidor al crear los hijos de una base.
+ */
+const sincronizarManejaTalla = (): void => {
+    form.maneja_talla = trozos(form.talla_tamano).length > 0;
+};
+
+watch(() => form.talla_tamano, sincronizarManejaTalla);
 
 const mayorConsecutivo = (prefijo: string): number =>
     ((props.losSelect?.materiales ?? []) as any[]).reduce((max: number, m: any) => {
@@ -266,14 +355,14 @@ watch(() => form.rol, (nuevo) => {
             form[campo] = campo === 'existencia_actual' ? 0 : '';
         });
         form.maneja_color = false;
-        form.maneja_talla = false;
+        sincronizarManejaTalla();
         form.maneja_otra_variante = false;
     }
 
     // La ficha vive en la base: un hijo no se declara procesado.
     if (nuevo === 'hijo') {
         form.material_procesado = 0;
-        form.maneja_talla = false;
+        sincronizarManejaTalla();
     }
 
     generarCodigoMaterial();
@@ -456,6 +545,10 @@ watchEffect(() => {
         if (form.existencia_actual === '' || form.existencia_actual == null) {
             form.existencia_actual = 0;
         }
+        // Al abrir el modal de nuevo siempre se empieza eligiendo del diccionario.
+        Object.keys(codigoUi).forEach((campo) => {
+            codigoUi[campo].escribiendo = false;
+        });
         generarCodigoMaterial();
     }
 });
@@ -465,17 +558,40 @@ watchEffect(() => {
     <section class="space-y-6">
         <Modal :show="props.show" @close="emit('close')" :maxWidth="'xl6'">
             <form class="p-0" @submit.prevent="create">
-                <!-- Encabezado -->
-                <div class="px-6 pt-6 pb-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-indigo-50 via-white to-violet-50 dark:from-gray-800 dark:via-gray-800 dark:to-gray-800 rounded-t-lg">
-                    <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
-                        <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
-                            <ClipboardDocumentListIcon class="w-5 h-5" />
-                        </span>
-                        {{ lang().t('app.label.add') }} {{ props.title }}
-                    </h2>
-                    <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400 pl-10">
-                        Completa los datos del nuevo material.
-                    </p>
+                <!-- Encabezado: el estado va acá para que se cambie sin bajar -->
+                <div class="flex items-start justify-between gap-4 px-6 pt-6 pb-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-indigo-50 via-white to-violet-50 dark:from-gray-800 dark:via-gray-800 dark:to-gray-800 rounded-t-lg">
+                    <div>
+                        <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
+                            <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                                <ClipboardDocumentListIcon class="w-5 h-5" />
+                            </span>
+                            {{ lang().t('app.label.add') }} {{ props.title }}
+                        </h2>
+                        <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400 pl-10">
+                            Completa los datos del nuevo material.
+                        </p>
+                    </div>
+
+                    <div class="shrink-0 flex flex-col items-end gap-1">
+                        <div role="switch" tabindex="0" :aria-checked="estadoActivo(form.estado)"
+                            aria-label="Estado del material"
+                            @click="toggleEstado"
+                            @keydown.space.prevent="toggleEstado"
+                            class="flex items-center gap-2 rounded-full border px-3 py-1.5 cursor-pointer transition-colors"
+                            :class="estadoActivo(form.estado)
+                                ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-900/20'
+                                : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40 hover:border-gray-300 dark:hover:border-gray-600'">
+                            <span class="text-xs font-medium text-gray-700 dark:text-gray-200">
+                                {{ estadoActivo(form.estado) ? 'Activo' : 'Inactivo' }}
+                            </span>
+                            <span class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
+                                :class="estadoActivo(form.estado) ? 'bg-emerald-600' : 'bg-gray-300 dark:bg-gray-600'">
+                                <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200"
+                                    :class="estadoActivo(form.estado) ? 'translate-x-4' : 'translate-x-0.5'" />
+                            </span>
+                        </div>
+                        <InputError :message="form.errors.estado" />
+                    </div>
                 </div>
 
                 <div class="px-6 py-5 space-y-7 max-h-[70vh] overflow-y-auto scrollbar-table">
@@ -544,35 +660,8 @@ watchEffect(() => {
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
                             <template v-for="(atributosform, indice) in camposVisibles" :key="indice">
 
-                                <!-- estado: toggle Activo/Inactivo -->
-                                <div v-if="atributosform.idd === 'estado'" class="md:col-span-2">
-                                    <div role="switch" tabindex="0"
-                                        :aria-checked="estadoActivo(form.estado)"
-                                        @click="toggleEstado"
-                                        @keydown.space.prevent="toggleEstado"
-                                        class="flex items-center justify-between gap-4 px-4 py-3 rounded-xl border cursor-pointer transition-colors"
-                                        :class="estadoActivo(form.estado)
-                                            ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-900/20'
-                                            : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40 hover:border-gray-300 dark:hover:border-gray-600'">
-                                        <div>
-                                            <span class="block text-sm font-medium text-gray-800 dark:text-gray-200">
-                                                {{ lang().t('app.label')[atributosform.label] || atributosform.label }}
-                                            </span>
-                                            <span class="block text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                                                {{ estadoActivo(form.estado) ? 'Activo' : 'Inactivo' }}
-                                            </span>
-                                        </div>
-                                        <span class="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200"
-                                            :class="estadoActivo(form.estado) ? 'bg-emerald-600' : 'bg-gray-300 dark:bg-gray-600'">
-                                            <span class="inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200"
-                                                :class="estadoActivo(form.estado) ? 'translate-x-6' : 'translate-x-1'" />
-                                        </span>
-                                    </div>
-                                    <InputError class="mt-2" :message="form.errors.estado" />
-                                </div>
-
                                 <!-- código material: lo arma el servidor con el par categoría/base -->
-                                <div v-else-if="atributosform.idd === 'codigo_material'">
+                                <div v-if="atributosform.idd === 'codigo_material'">
                                     <InputLabel :for="atributosform.label"
                                         :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
                                     <TextInput :id="atributosform.idd" class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60 font-mono font-medium"
@@ -595,15 +684,41 @@ watchEffect(() => {
                                 <div v-else-if="['codigo_categoria', 'codigo_base'].includes(atributosform.idd)">
                                     <InputLabel :for="atributosform.label"
                                         :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
-                                    <TextInput :id="atributosform.idd" type="text"
-                                        class="mt-1 block w-full uppercase tracking-widest"
-                                        v-model="form[atributosform.idd]" :maxlength="3"
-                                        :placeholder="atributosform.idd === 'codigo_categoria' ? 'TEX' : 'LFI'"
-                                        @blur="form[atributosform.idd] = normalizarFragmentoCodigo(form[atributosform.idd])"
-                                        :error="form.errors[atributosform.idd]" />
+
+                                    <v-select v-if="!codigoEsOtro(atributosform.idd)" :id="atributosform.idd"
+                                        class="mt-1 block w-full"
+                                        :options="opcionesCodigo(atributosform.idd)"
+                                        label="etiqueta"
+                                        :reduce="(opcion: any) => opcion.valor"
+                                        :model-value="normalizarFragmentoCodigo(form[atributosform.idd]) || null"
+                                        :reset-on-options-change="false"
+                                        placeholder="Elegir un código"
+                                        @update:model-value="(opcion: any) => elegirCodigo(atributosform.idd, opcion)" />
+
+                                    <div v-else class="mt-1 flex items-start gap-2">
+                                        <TextInput :id="atributosform.idd" type="text"
+                                            class="block w-full uppercase tracking-widest"
+                                            v-model="form[atributosform.idd]" :maxlength="3"
+                                            :placeholder="atributosform.idd === 'codigo_categoria' ? 'TEX' : 'LFI'"
+                                            @blur="form[atributosform.idd] = normalizarFragmentoCodigo(form[atributosform.idd])"
+                                            :error="form.errors[atributosform.idd]" />
+                                        <button type="button" @click="dejarDeEscribirCodigo(atributosform.idd)"
+                                            class="shrink-0 rounded-md border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-medium text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800">
+                                            Elegir de la lista
+                                        </button>
+                                    </div>
+
                                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        Hasta 3 letras. Si lo dejas vacío se abrevia
-                                        {{ atributosform.idd === 'codigo_categoria' ? 'la categoría' : 'el nombre base' }}.
+                                        <template v-if="atributosform.idd === 'codigo_base'">
+                                            Se elige del diccionario y su nombre base viene con él
+                                            (LFI — Lona Fidenza Lafayette). Con «Otro» se escribe un código
+                                            nuevo, de hasta 3 letras, y abajo su nombre.
+                                        </template>
+                                        <template v-else>
+                                            Se elige del diccionario y su categoría viene con él
+                                            (COM — Componentes). Con «Otro» se escribe un código nuevo, de
+                                            hasta 3 letras.
+                                        </template>
                                     </p>
                                     <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
                                 </div>
@@ -677,6 +792,13 @@ watchEffect(() => {
                                         :error="form.errors[atributosform.idd]" />
                                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                         {{ ayudaVariante(atributosform.idd) }}
+                                    </p>
+                                    <p v-if="atributosform.idd === 'talla_tamano'" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                        «Maneja talla» queda en
+                                        <span :class="form.maneja_talla
+                                            ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                                            : 'text-gray-400 dark:text-gray-500'">{{ form.maneja_talla ? 'sí' : 'no' }}</span>
+                                        : se activa solo al escribir la talla y no se puede tocar.
                                     </p>
                                     <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
                                 </div>

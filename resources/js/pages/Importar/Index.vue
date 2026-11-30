@@ -41,6 +41,7 @@ const props = defineProps({
         columnas_opcionales: string[];
         nota: string;
         plantilla: string | null;
+        datos?: string | null;
         hojas?: HojaExcel[];
         avisos?: string[];
         metrica: MetricaExcel | null;

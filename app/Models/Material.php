@@ -60,6 +60,16 @@ class Material extends Model
             if ($material->generico) {
                 $material->limpiarVariantesPorGenerico();
             }
+            // Después de la limpieza del base: un genérico no tiene color, y su
+            // nombre no debe quedar amarrado a uno que no existe.
+            $material->aplicarNombreMaterial();
+        });
+
+        // El par de letras que usó el material pasa al diccionario de códigos, para
+        // que el siguiente formulario lo ofrezca ya escrito. Se hace después del
+        // guardado porque ahí es cuando el código quedó normalizado.
+        static::saved(function (Material $material): void {
+            $material->registrarCodigosUsados();
         });
 
         // El Index de Materiales vive en caché, y la caché se corta sola con el
@@ -101,6 +111,61 @@ class Material extends Model
         if ($this->exists) {
             $this->variants()->delete();
         }
+    }
+
+    /**
+     * El nombre que muestra el listado: el nombre base con el color que distingue a
+     * este material (Lona Florentina Verde). Se arma en saving para que sea
+     * automático en cualquier ruta de escritura, y coincide con lo que ya venía
+     * trayendo el Excel de materiales.
+     */
+    public static function formarNombreMaterial(?string $nombreBase, ?string $color): string
+    {
+        return self::compactar((string) $nombreBase . ' ' . (string) $color);
+    }
+
+    /** Espacios de sobra fuera: el Excel venía con el nombre y el color separados por dos. */
+    private static function compactar(string $texto): string
+    {
+        return trim((string) preg_replace('/\s+/u', ' ', $texto));
+    }
+
+    /**
+     * `nombre_material` es automático mientras nadie lo escriba: se recalcula cuando
+     * estaba vacío o cuando el nombre guardado salió de esta misma regla, para que
+     * cambiar el nombre base o el color arrastre al nombre del material. Un nombre
+     * propio —el «Nombre del material» del Excel, que suele ser el nombre comercial—
+     * no se pisa.
+     */
+    protected function aplicarNombreMaterial(): void
+    {
+        $automatico = self::formarNombreMaterial($this->nombre_base, $this->color);
+        $entrante = trim((string) $this->getAttribute('nombre_material'));
+
+        if ($automatico === '') {
+            return;
+        }
+
+        $anterior = self::formarNombreMaterial(
+            (string) $this->getOriginal('nombre_base'),
+            (string) $this->getOriginal('color'),
+        );
+
+        if ($entrante !== '' && !in_array(self::compactar($entrante), [self::compactar($automatico), self::compactar($anterior)], true)) {
+            return;
+        }
+
+        $this->nombre_material = $automatico;
+    }
+
+    /**
+     * Deja los dos códigos del material en el diccionario, con el nombre que tienen
+     * arriba (la categoría para el primer tramo, el nombre base para el segundo).
+     */
+    protected function registrarCodigosUsados(): void
+    {
+        MaterialCodigo::registrar(MaterialCodigo::CATEGORIA, $this->codigo_categoria, $this->categoria);
+        MaterialCodigo::registrar(MaterialCodigo::BASE, $this->codigo_base, $this->nombre_base);
     }
 
     /**

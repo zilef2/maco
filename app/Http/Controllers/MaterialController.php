@@ -7,6 +7,7 @@ use App\Traits\ExcelDesdeDriveTrait;
 use App\Models\Compromisomaterial;
 use App\Models\KitProceso;
 use App\Models\Material;
+use App\Models\MaterialCodigo;
 use App\Models\MaterialMovimiento;
 use App\Models\OrdenProduccion;
 use App\Models\Parametro;
@@ -160,6 +161,10 @@ class MaterialController extends Controller {
             'proveedor_habitual'        => $proveedores,
             'materiales'                => $opcionesFicha['materiales'],
             'unidad_medida'             => $opcionesFicha['unidad_medida'],
+            // Los dos códigos del prefijo, con el nombre largo de cada uno: el
+            // formulario elige de acá o escribe uno nuevo con «Otro».
+            'codigos_categoria'         => MaterialCodigo::opciones(MaterialCodigo::CATEGORIA),
+            'codigos_base'              => MaterialCodigo::opciones(MaterialCodigo::BASE),
         ];
     }
 

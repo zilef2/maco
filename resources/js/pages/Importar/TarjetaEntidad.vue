@@ -9,6 +9,7 @@ import {
     ArrowUpTrayIcon,
     BuildingStorefrontIcon,
     ClipboardDocumentListIcon,
+    DocumentArrowDownIcon,
     RectangleStackIcon,
     SquaresPlusIcon,
     TruckIcon,
@@ -33,6 +34,7 @@ const props = defineProps<{
         columnas_opcionales: string[];
         nota: string;
         plantilla: string | null;
+        datos?: string | null;
         verificacion?: string | null;
         hojas?: HojaExcel[];
         avisos?: string[];
@@ -482,15 +484,24 @@ async function verificar() {
                 {{ estadoDe(entidad.id).error }}
             </div>
 
-            <div v-if="entidad.plantilla" class="mb-3 flex items-center justify-between gap-2">
+            <div v-if="entidad.plantilla || entidad.datos"
+                class="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <p class="text-[10px] font-semibold uppercase tracking-[0.18em] text-gray-400">
                     Formato de carga
                 </p>
-                <a :href="entidad.plantilla"
-                    class="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 transition hover:border-gray-400 hover:bg-gray-50">
-                    <ArrowDownTrayIcon class="h-3.5 w-3.5" />
-                    {{ entidad.hojas?.length ? 'Descargar plantilla de las 4 hojas' : 'Descargar formato .xlsx' }}
-                </a>
+                <div class="flex flex-wrap items-center gap-2">
+                    <a v-if="entidad.plantilla" :href="entidad.plantilla"
+                        class="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 transition hover:border-gray-400 hover:bg-gray-50">
+                        <ArrowDownTrayIcon class="h-3.5 w-3.5" />
+                        {{ entidad.hojas?.length ? 'Descargar plantilla de las 4 hojas' : 'Descargar formato .xlsx' }}
+                    </a>
+                    <a v-if="entidad.datos" :href="entidad.datos"
+                        title="Excel con los registros que ya están en la app, con las columnas de esta tarjeta"
+                        class="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 transition hover:border-gray-400 hover:bg-gray-50">
+                        <DocumentArrowDownIcon class="h-3.5 w-3.5" />
+                        Descargar datos .xlsx
+                    </a>
+                </div>
             </div>
 
             <div v-if="!entidad.ruta"

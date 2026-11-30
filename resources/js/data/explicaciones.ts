@@ -631,7 +631,7 @@ export const explicaciones: Explicacion[] = [
         subcategoria: 'Código del material',
         titulo: 'Cómo se forma el código CAT-BAS-X y qué significa',
         resumen:
-            'El código del material no es un consecutivo global (MAT-30): se arma con el código de la categoría, el código base y sus números con relleno. Lo que identifica es el material y el vínculo de familia —CAT-BAS-X-1 cuelga de CAT-BAS-X—; si el registro es base, hijo u huérfano lo dice la columna «Base si o no» del Excel, no la forma del código.',
+            'El código del material no es un consecutivo global (MAT-30): se arma con el código de la categoría, el código base y sus números con relleno. Los dos códigos se eligen de un diccionario —o se escribe uno nuevo con «Otro»— y del código base se deduce el nombre base, que junto al color forma el nombre automático del material. Lo que identifica es el material y el vínculo de familia —CAT-BAS-X-1 cuelga de CAT-BAS-X—; si el registro es base, hijo u huérfano lo dice la columna «Base si o no» del Excel, no la forma del código.',
         etiquetas: [
             'codigo material',
             'codigo categoria',
@@ -647,8 +647,14 @@ export const explicaciones: Explicacion[] = [
             'hijo',
             'huerfano',
             'base si o no',
+            'diccionario de codigos',
+            'material_codigos',
+            'otro codigo',
+            'nombre material',
+            'nombre del material',
+            'nombre base sugerido',
         ],
-        actualizada: '2026-11-26',
+        actualizada: '2026-11-29',
         bloques: [
             {
                 tipo: 'texto',
@@ -687,6 +693,37 @@ export const explicaciones: Explicacion[] = [
                 ],
             },
             {
+                tipo: 'subtitulo',
+                texto: 'El diccionario de códigos (crear y editar)',
+            },
+            {
+                tipo: 'lista',
+                items: [
+                    'El código de la categoría y el código base se eligen de una lista con los códigos ya usados, mostrados como «LFI — Lona Fidenza Lafayette». La tabla material_codigos guarda nombre, abreviatura y a qué juego sirve cada uno (categoria o base), así un CAP de base no choca con un CAP de categoría.',
+                    'La lista se alimenta sola: al guardar un material queda registrado su par con el nombre que tiene arriba (la categoría para el primer tramo, el nombre base para el segundo), y la migración precargó los 59 códigos que ya venían en los materiales.',
+                    'Elegir un código trae su nombre largo: con el código de categoría se completa la categoría y con el código base se completa el nombre base. El nombre base igual se puede digitar — es una sugerencia, no un candado.',
+                    'La última opción del selector es «Otro: escribir un código nuevo»: cambia a una caja de texto (hasta 3 letras, se normaliza a mayúsculas sin tildes) con un botón para volver a la lista. Lo escrito queda registrado al guardar, así que la próxima vez está entre las opciones.',
+                ],
+            },
+            {
+                tipo: 'subtitulo',
+                texto: 'El nombre del material es automático',
+            },
+            {
+                tipo: 'lista',
+                items: [
+                    'La columna «Material» del listado muestra nombre_material, que es el nombre base con el color que distingue al material: Lona Florentina + Verde = «Lona Florentina Verde». Un material base, que no tiene color, repite su nombre base.',
+                    'Se recalcula solo al guardar (formulario, Excel o ficha), así que cambiar el nombre base o el color arrastra al nombre del material. No se digita en ningún formulario.',
+                    'La única excepción es un nombre escrito a propósito: si «Nombre del material» del Excel trae un nombre comercial que no sale de la regla (por ejemplo «Plantilla espuma verde transfer Macondas»), ese se respeta y no se pisa.',
+                ],
+            },
+            {
+                tipo: 'nota',
+                tono: 'info',
+                texto:
+                    'En los formularios de crear y editar el botón de Activo/Inactivo está en el encabezado del modal, siempre a la vista, para desactivar un material sin bajar hasta el fondo del formulario.',
+            },
+            {
                 tipo: 'nota',
                 tono: 'info',
                 texto:
@@ -695,11 +732,12 @@ export const explicaciones: Explicacion[] = [
         ],
         fuentes: [
             'app/Models/Material.php (aplicarReglaDelCodigo, normalizarCodigo, normalizarFragmento, abreviar, siguienteCodigoDelPar, rechazarNumeroEnCero, familiaDeCodigo, basesDeHijos)',
-            'app/Http/Controllers/MaterialController.php (store y update usan la regla; el código no se copia del cliente en store)',
+            'app/Models/Material.php (formarNombreMaterial y aplicarNombreMaterial, en el hook saving; registrarCodigosUsados, en el hook saved)',
+            'app/Models/MaterialCodigo.php (registrar y opciones) con database/migrations/2026_11_29_100000_create_material_codigos_table.php (tabla material_codigos y su sembrado desde materials)',
+            'app/Http/Controllers/MaterialController.php (codigos_categoria y codigos_base viajan en losSelect; el código del material no se copia del cliente en store)',
             'app/Services/PlantillasExcelService.php (columnas y ejemplos del formato de materiales)',
             'app/Services/ExcelMaterialesService.php (el formato del código y la columna «Base si o no», que es la única que define el rol)',
-            'database/migrations/2026_11_03_110000_add_codigo_categoria_base_a_materials_table.php (columnas nuevas y reescritura de códigos MAT-##)',
-            'resources/js/pages/Material/Create.vue y Edit.vue (código bloqueado, par editable en mayúsculas y la previsualización del número)',
+            'resources/js/pages/Material/Create.vue y Edit.vue (selectores de código con «Otro», nombre base sugerido y el toggle de estado en el encabezado)',
         ],
     },
     {

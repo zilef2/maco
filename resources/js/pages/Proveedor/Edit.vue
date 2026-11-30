@@ -28,6 +28,7 @@ const props = defineProps({
             tipo_proveedor: ['Materia prima', 'Servicio', 'Mixto', 'Otro'],
             estado: ['Activo', 'Inactivo'],
             forma_pago: ['Contado', 'Crédito 8 días', 'Crédito 15 días', 'Crédito 30 días', 'Anticipo', 'Otro'],
+            categoria: [],
         }),
     },
 });
@@ -46,6 +47,7 @@ const form = useForm({
     ciudad: '',
     telefono_principal: '',
     tipo_proveedor: '',
+    categoria: '',
     que_suministra: '',
     persona_contacto: '',
     celular_contacto: '',
@@ -80,6 +82,7 @@ const etiquetas: Record<string, string> = {
     ciudad: 'Ciudad',
     telefono_principal: 'Teléfono',
     tipo_proveedor: 'Tipo proveedor',
+    categoria: 'Categoría',
     que_suministra: 'Qué suministra',
     persona_contacto: 'Persona de contacto',
     celular_contacto: 'Celular',
@@ -217,6 +220,7 @@ const camposObligatorios = [
 ];
 
 const camposOpcionales = [
+    'categoria',
     'que_suministra',
     'observaciones_generales',
 ];
@@ -300,6 +304,7 @@ watch(
             form.ciudad = props.proveedora.ciudad ?? '';
             form.telefono_principal = props.proveedora.telefono_principal ? String(props.proveedora.telefono_principal) : '';
             form.tipo_proveedor = props.proveedora.tipo_proveedor ?? '';
+            form.categoria = props.proveedora.categoria ?? '';
             form.que_suministra = props.proveedora.que_suministra ?? '';
             form.persona_contacto = props.proveedora.persona_contacto ?? '';
             form.celular_contacto = props.proveedora.celular_contacto
@@ -586,6 +591,19 @@ watch(
                             placeholder="Escribe el plazo (Ej. Crédito 45 días)"
                         />
                     </template>
+
+                    <!-- Categoría de lo que suministra: cuero, tela, herraje… -->
+                    <v-select
+                        v-else-if="campo === 'categoria'"
+                        :id="campo"
+                        v-model="form[campo]"
+                        :options="opcionesDe(campo)"
+                        :filterable="true"
+                        :clearable="true"
+                        :taggable="true"
+                        placeholder="Ej. cuero"
+                        class="mt-1 block w-full"
+                    />
 
                     <!-- Ciudad: permite escribir para buscar entre las opciones -->
                     <v-select
