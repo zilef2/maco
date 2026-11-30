@@ -69,6 +69,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Zona horaria de presentación
+    |--------------------------------------------------------------------------
+    |
+    | Las fechas se guardan en UTC, pero la interfaz las muestra en la hora
+    | local del negocio. Cambiar esto solo afecta lo que se ve, no lo que se
+    | guarda ni cómo se comparan los rangos en la base de datos.
+    |
+    */
+
+    'display_timezone' => env('APP_DISPLAY_TIMEZONE', 'America/Bogota'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Application Locale Configuration
     |--------------------------------------------------------------------------
     |

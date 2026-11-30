@@ -48,6 +48,12 @@ trait HasFichaDeTercero
         'Otro',
     ];
 
+    /** Teléfonos colombianos: el fijo y el celular van los dos en 10 dígitos. */
+    public const LARGO_TELEFONO = 10;
+
+    /** Un NIT tiene al menos 7 dígitos; los puntos y el guion no cuentan. */
+    public const DIGITOS_MINIMOS_NIT = 7;
+
     /**
      * Valores de la columna "proveedor o externa o macondas" del Excel: deciden
      * en qué tipo termina cada fila, pero no se guardan en la tabla.

@@ -52,7 +52,7 @@ const props = defineProps({
             tipo: ['Proveedor', 'Taller', 'Empresa externa'],
             tipo_proveedor: ['Materia prima', 'Servicio', 'Mixto', 'Otro'],
             estado: ['Activo', 'Inactivo'],
-            forma_pago: ['Contado', 'Crédito 8 días', 'Crédito 15 días', 'Crédito 30 días', 'Anticipo', 'Otro'],
+            categoria: [],
         }),
     },
 });
@@ -63,7 +63,7 @@ const state = reactive({
     busqueda: '',
     tipoFichaFiltro: '',
     tipoFiltro: '',
-    formaPagoFiltro: '',
+    categoriaFiltro: '',
     estadoFiltro: estadoPorDefecto,
     sortKey: 'updated_at',
     sortDir: 'desc' as 'asc' | 'desc',
@@ -104,6 +104,7 @@ const preparadas = computed(() =>
                 proveedor.direccion,
                 proveedor.persona_contacto,
                 proveedor.que_suministra,
+                proveedor.categoria,
             ].join(' '),
         ),
     })),
@@ -120,7 +121,7 @@ const baseSinEstado = computed(() =>
         if (state.tipoFiltro && normalizar(proveedor.tipo_proveedor) !== normalizar(state.tipoFiltro)) {
             return false;
         }
-        if (state.formaPagoFiltro && normalizar(proveedor.forma_pago) !== normalizar(state.formaPagoFiltro)) {
+        if (state.categoriaFiltro && normalizar(proveedor.categoria) !== normalizar(state.categoriaFiltro)) {
             return false;
         }
         return true;
@@ -138,7 +139,7 @@ const baseSinFicha = computed(() =>
         if (state.tipoFiltro && normalizar(proveedor.tipo_proveedor) !== normalizar(state.tipoFiltro)) {
             return false;
         }
-        if (state.formaPagoFiltro && normalizar(proveedor.forma_pago) !== normalizar(state.formaPagoFiltro)) {
+        if (state.categoriaFiltro && normalizar(proveedor.categoria) !== normalizar(state.categoriaFiltro)) {
             return false;
         }
         return true;
@@ -213,6 +214,24 @@ const opcionesEstado = computed(() => [
     },
 ]);
 
+/**
+ * Categorías del selector: las del catálogo de listas desplegables más las que
+ * ya vienen escritas en los proveedores, para que el filtro nunca quede vacío.
+ */
+const opcionesCategoria = computed<string[]>(() => {
+    const vistas = new Set<string>();
+
+    return [...(props.opcionesSelect?.categoria ?? []), ...preparadas.value.map((p: any) => p.categoria)]
+        .map((categoria) => String(categoria ?? '').trim())
+        .filter((categoria) => {
+            if (categoria === '' || vistas.has(normalizar(categoria))) return false;
+            vistas.add(normalizar(categoria));
+
+            return true;
+        })
+        .sort((a, b) => collator.compare(a, b));
+});
+
 const cambiarPagina = (p: number) => {
     state.pagina = Math.min(Math.max(1, p), paginas.value);
 };
@@ -236,7 +255,7 @@ const limpiarFiltros = () => {
     state.tipoFichaFiltro = '';
     state.tipoFiltro = '';
     state.estadoFiltro = estadoPorDefecto;
-    state.formaPagoFiltro = '';
+    state.categoriaFiltro = '';
 };
 
 const hayFiltros = computed(
@@ -245,11 +264,11 @@ const hayFiltros = computed(
         state.tipoFichaFiltro !== '' ||
         state.tipoFiltro !== '' ||
         state.estadoFiltro !== estadoPorDefecto ||
-        state.formaPagoFiltro !== '',
+        state.categoriaFiltro !== '',
 );
 
 watch(
-    () => [state.busqueda, state.tipoFichaFiltro, state.tipoFiltro, state.formaPagoFiltro, state.estadoFiltro, state.porPagina],
+    () => [state.busqueda, state.tipoFichaFiltro, state.tipoFiltro, state.categoriaFiltro, state.estadoFiltro, state.porPagina],
     () => {
         state.pagina = 1;
     },
@@ -367,7 +386,7 @@ const breadcrumbCollapsed = ref(false);
                             <input
                                 v-model="state.busqueda"
                                 type="search"
-                                placeholder="Buscar por código, NIT, nombre, contacto, ciudad..."
+                                placeholder="Buscar por código, NIT, nombre, categoría, ciudad..."
                                 class="border-input bg-background text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-ring/30 h-9 w-full rounded-md border pr-9 pl-9 text-xs shadow-sm focus:ring-2 focus:outline-none"
                             />
                             <button
@@ -387,9 +406,9 @@ const breadcrumbCollapsed = ref(false);
                             </option>
                         </select>
 
-                        <select v-model="state.formaPagoFiltro" :class="selectClass">
-                            <option value="">Todas las formas de pago</option>
-                            <option v-for="opcion in props.opcionesSelect?.forma_pago || []" :key="opcion" :value="opcion">
+                        <select v-model="state.categoriaFiltro" :class="selectClass">
+                            <option value="">Todas las categorías</option>
+                            <option v-for="opcion in opcionesCategoria" :key="opcion" :value="opcion">
                                 {{ opcion }}
                             </option>
                         </select>
@@ -484,7 +503,7 @@ const breadcrumbCollapsed = ref(false);
                                 <th scope="col" class="px-3 py-2.5 text-left">Qué suministra</th>
                                 <th scope="col" class="px-3 py-2.5 text-left">Contacto / Celular</th>
                                 <th scope="col" class="px-3 py-2.5 text-left">Ciudad / Dirección</th>
-                                <th scope="col" class="px-3 py-2.5 text-left">Forma pago</th>
+                                <th scope="col" class="px-3 py-2.5 text-left">Categoría</th>
                                 <th scope="col" class="px-3 py-2.5 text-left">Estado</th>
                                 <th scope="col" class="border-border bg-muted sticky right-0 z-30 w-[90px] border-l px-2 py-2.5 text-right">
                                     Acciones
@@ -573,8 +592,15 @@ const breadcrumbCollapsed = ref(false);
                                     </div>
                                 </td>
 
-                                <td class="text-foreground px-3 py-3 align-top text-xs">
-                                    {{ proveedor.forma_pago || '—' }}
+                                <td class="px-3 py-3 align-top">
+                                    <span
+                                        v-if="proveedor.categoria"
+                                        class="border-border bg-muted/60 text-foreground inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                                        :title="proveedor.categoria"
+                                    >
+                                        {{ proveedor.categoria }}
+                                    </span>
+                                    <span v-else class="text-muted-foreground text-xs">—</span>
                                 </td>
 
                                 <td class="px-3 py-3 align-top">

@@ -16,6 +16,7 @@ import {
     ChevronLeft,
     ChevronRight,
     Grid3x3,
+    Layers,
     LogIn,
     LogOut,
     MousePointerClick,
@@ -182,18 +183,64 @@ const irPagina = (url: string | null) => {
 };
 
 /** El camino se agrupa por día para que los saltos de un día a otro se vean. */
-const pasosPorDia = computed(() => {
-    const grupos: { dia: string; pasos: Paso[] }[] = [];
+const modoCamino = ref<'todo' | 'negocio' | 'anormal'>('todo');
+const agruparCamino = ref(true);
 
-    for (const paso of props.camino.pasos) {
+const conteosCamino = computed(() => {
+    const pasos = props.camino.pasos.filter((paso) => paso.tipo !== 'marcador');
+
+    return {
+        todo: pasos.length,
+        negocio: pasos.filter((paso) => paso.tipo === 'negocio').length,
+        anormal: pasos.filter((paso) => paso.anormal).length,
+    };
+});
+
+const opcionesModoCamino = computed(() => [
+    { valor: 'todo' as const, texto: 'Todo', conteo: conteosCamino.value.todo },
+    { valor: 'negocio' as const, texto: 'Negocio', conteo: conteosCamino.value.negocio },
+    { valor: 'anormal' as const, texto: 'Anormal', conteo: conteosCamino.value.anormal },
+]);
+
+const pasosCaminoVisibles = computed(() => {
+    if (modoCamino.value === 'todo') return props.camino.pasos;
+
+    return props.camino.pasos.filter((paso) => {
+        if (paso.tipo === 'marcador') return false;
+
+        return modoCamino.value === 'negocio' ? paso.tipo === 'negocio' : paso.anormal;
+    });
+});
+
+/** Varios pasos iguales seguidos se colapsan en una fila con ×N. */
+const caminoPorDia = computed(() => {
+    const dias: { dia: string; grupos: Paso[][] }[] = [];
+
+    for (const paso of pasosCaminoVisibles.value) {
         const dia = paso.hora.slice(0, 5);
-        const ultimo = grupos[grupos.length - 1];
+        let actual = dias[dias.length - 1];
 
-        if (ultimo && ultimo.dia === dia) ultimo.pasos.push(paso);
-        else grupos.push({ dia, pasos: [paso] });
+        if (!actual || actual.dia !== dia) {
+            actual = { dia, grupos: [] };
+            dias.push(actual);
+        }
+
+        const grupo = actual.grupos[actual.grupos.length - 1];
+        const anterior = grupo?.[grupo.length - 1];
+        const seUne =
+            agruparCamino.value &&
+            anterior !== undefined &&
+            paso.tipo !== 'marcador' &&
+            anterior.tipo === paso.tipo &&
+            anterior.etiqueta === paso.etiqueta &&
+            anterior.anormal === paso.anormal &&
+            anterior.pausa === paso.pausa;
+
+        if (seUne) grupo.push(paso);
+        else actual.grupos.push([paso]);
     }
 
-    return grupos;
+    return dias;
 });
 
 const anomaliasCamino = computed(() => props.camino.pasos.filter((paso) => paso.anormal).length);
@@ -417,176 +464,247 @@ onUnmounted(() => observadorTema?.disconnect());
                 basta que alguien guarde algo para que aparezcan.
             </div>
 
-            <!-- Horas + camino -->
+            <!-- Horas (compacta) + saltos típicos -->
             <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
-                <Card class="xl:col-span-1">
-                    <CardHeader>
+                <Card>
+                    <CardHeader class="pb-2">
                         <CardTitle class="text-sm">Actividad por hora del día</CardTitle>
-                        <p class="text-muted-foreground text-xs">
-                            Barras verdes: todos los pasos. Azules: solo inicios de sesión. Más movimiento: {{ picosTexto }} ·
-                            {{ numero(props.resumen.escrituras) }} pasos escribieron algo ({{ numero(props.resumen.negocios) }} con acción de
-                            negocio).
-                        </p>
+                        <p class="text-muted-foreground text-xs">Verde: todos los pasos · Azul: inicios de sesión · Pico: {{ picosTexto }}</p>
                     </CardHeader>
                     <CardContent>
-                        <VChart v-if="props.resumen.acciones > 0" :option="opcionesHoras" autoresize class="h-72 w-full" />
+                        <VChart v-if="props.resumen.acciones > 0" :option="opcionesHoras" autoresize class="h-44 w-full" />
                         <p v-else class="text-muted-foreground py-10 text-center text-xs">Sin movimiento en el período</p>
                     </CardContent>
                 </Card>
 
-                <!-- El camino del usuario: los saltos anormales van en rojo -->
+                <!-- Saltos típicos: de una acción a la siguiente -->
                 <Card class="xl:col-span-2">
-                    <CardHeader class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                        <div>
-                            <CardTitle class="text-sm"> Camino de {{ props.camino.usuario ?? 'sin usuario' }} </CardTitle>
-                            <p class="text-muted-foreground text-xs">
-                                Salto anormal cuando supera {{ props.camino.umbral_min }} min ({{ props.filtro.factor }}× la mediana de este usuario,
-                                con piso de {{ props.filtro.umbral }} min). Foco «{{ props.opciones.focos[props.filtro.foco] }}».
-                                <span :class="anomaliasCamino ? 'font-semibold text-red-600' : ''">
-                                    {{ anomaliasCamino }} salto(s) anormal(es).
-                                </span>
-                                <span v-if="pausasCamino">
-                                    · {{ pausasCamino }} pausa(s): el usuario estuvo más de {{ props.opciones.pausa_min }} min fuera o el navegador
-                                    avisó que dejó la pestaña; esas no se consideran anomalía.</span
-                                >
-                            </p>
-                        </div>
-                        <select
-                            :value="seleccionUsuario"
-                            @change="cambiarUsuario"
-                            aria-label="Filtrar Camino de Superadmin por usuario con historial"
-                            class="border-sidebar-border/60 bg-background text-foreground h-8 rounded-md border px-2 text-xs"
-                        >
-                            <option value="">El más activo</option>
-                            <option v-for="usuario in props.usuarios_historial" :key="usuario.id" :value="usuario.id">
-                                {{ usuario.nombre }}
-                            </option>
-                        </select>
+                    <CardHeader class="pb-2">
+                        <CardTitle class="text-sm">Saltos más frecuentes</CardTitle>
+                        <p class="text-muted-foreground text-xs">De una acción a la siguiente, con su tiempo promedio.</p>
                     </CardHeader>
                     <CardContent>
-                        <p v-if="props.camino.ocultos > 0" class="text-muted-foreground mb-2 text-[11px]">
-                            Se omiten {{ props.camino.ocultos }} pasos más antiguos de {{ props.camino.pasos.length }} mostrados.
-                        </p>
-
-                        <div class="max-h-[560px] space-y-3 overflow-y-auto pr-1">
-                            <div v-for="grupo in pasosPorDia" :key="grupo.dia">
-                                <p class="text-muted-foreground mb-1 font-mono text-[10px] tracking-widest uppercase">Día {{ grupo.dia }}</p>
-
-                                <div v-for="(paso, indice) in grupo.pasos" :key="paso.hora + indice">
-                                    <!-- El aviso del navegador no es una acción: separa y explica la pausa -->
-                                    <div v-if="paso.tipo === 'marcador'" class="flex items-center gap-2 py-1 pl-3">
-                                        <span class="border-sidebar-border flex-1 border-t border-dashed" />
-                                        <span
-                                            class="text-muted-foreground bg-muted/60 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                                        >
-                                            <LogOut class="h-3 w-3" />
-                                            {{ paso.etiqueta }} · {{ paso.hora.slice(6) }}
-                                            <span v-if="paso.ip" class="font-mono opacity-70">· IP {{ paso.ip }}</span>
-                                        </span>
-                                        <span class="border-sidebar-border flex-1 border-t border-dashed" />
-                                    </div>
-
-                                    <template v-else>
-                                        <!-- El intervalo vive entre pasos: así se ve el tiempo perdido -->
-                                        <div v-if="paso.intervalo_seg !== null" class="flex items-center gap-2 py-0.5 pl-3">
-                                            <span
-                                                class="h-5 w-px"
-                                                :class="
-                                                    paso.anormal
-                                                        ? 'bg-red-500'
-                                                        : paso.pausa
-                                                          ? 'border-sidebar-border border-l border-dashed'
-                                                          : 'bg-sidebar-border'
-                                                "
-                                            />
-                                            <span
-                                                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                                                :class="
-                                                    paso.anormal
-                                                        ? 'bg-red-500/15 text-red-600 ring-1 ring-red-500/40 dark:text-red-400'
-                                                        : 'bg-muted text-muted-foreground'
-                                                "
-                                            >
-                                                <TriangleAlert v-if="paso.anormal" class="h-3 w-3" />
-                                                {{ tiempoLegible(paso.intervalo_seg) }}
-                                                <span v-if="paso.pausa" class="font-normal">sin el sistema</span>
-                                            </span>
-                                        </div>
-
-                                        <div
-                                            class="flex items-start gap-2 rounded-md border px-2.5 py-1.5"
-                                            :class="paso.anormal ? 'border-red-500/50 bg-red-500/5' : 'border-sidebar-border/50 bg-background'"
-                                        >
-                                            <span class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" :class="colorPunto(paso)" />
-
-                                            <div class="min-w-0 flex-1">
-                                                <div class="flex items-center gap-2">
-                                                    <span class="text-muted-foreground w-[80px] shrink-0 font-mono text-[11px]">
-                                                        {{ paso.hora.slice(6) }}
-                                                    </span>
-                                                    <span class="text-foreground min-w-0 truncate text-xs font-medium">
-                                                        {{ paso.etiqueta }}
-                                                    </span>
-                                                    <span
-                                                        v-if="paso.otras"
-                                                        class="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700 dark:text-emerald-400"
-                                                        :title="`${paso.otras} acción(es) de negocio más en la misma petición`"
-                                                    >
-                                                        +{{ paso.otras }}
-                                                    </span>
-                                                    <span
-                                                        v-if="paso.entidad"
-                                                        class="text-muted-foreground hidden shrink-0 font-mono text-[10px] sm:inline"
-                                                    >
-                                                        {{ paso.entidad }}
-                                                    </span>
-                                                    <span
-                                                        class="text-muted-foreground hidden min-w-0 flex-1 truncate font-mono text-[10px] lg:inline"
-                                                    >
-                                                        /{{ paso.ruta }}
-                                                    </span>
-                                                    <span
-                                                        class="border-sidebar-border/60 text-muted-foreground shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] uppercase"
-                                                    >
-                                                        {{ paso.metodo }}
-                                                    </span>
-                                                    <span
-                                                        class="text-muted-foreground shrink-0 font-mono text-[9px]"
-                                                        :title="paso.ip ? `Dirección IP de origen: ${paso.ip}` : 'La IP no está disponible'"
-                                                    >
-                                                        IP: {{ paso.ip ?? 'no disponible' }}
-                                                    </span>
-                                                    <span
-                                                        v-if="pasoFalla(paso)"
-                                                        class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] text-amber-700 dark:text-amber-400"
-                                                    >
-                                                        {{ paso.status ?? 'rechazada' }}
-                                                    </span>
-                                                    <span class="text-muted-foreground w-[52px] shrink-0 text-right font-mono text-[10px]">
-                                                        {{ duracionLegible(paso.duracion_ms) }}
-                                                    </span>
-                                                </div>
-
-                                                <p
-                                                    v-if="paso.error || paso.detalle"
-                                                    class="mt-1 truncate pl-[88px] text-[11px]"
-                                                    :class="paso.error ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'"
-                                                >
-                                                    {{ paso.error ?? paso.detalle }}
-                                                </p>
-                                            </div>
-                                        </div>
-                                    </template>
-                                </div>
+                        <div class="grid gap-1.5 sm:grid-cols-2">
+                            <div
+                                v-for="par in props.transiciones"
+                                :key="par.de + par.a"
+                                class="border-sidebar-border/40 flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]"
+                            >
+                                <span class="text-foreground min-w-0 truncate">
+                                    {{ par.de }} <span class="text-muted-foreground">→</span> {{ par.a }}
+                                </span>
+                                <span class="text-muted-foreground shrink-0 font-mono">
+                                    {{ par.veces }}× · {{ par.promedio_min }} min
+                                    <span v-if="par.anormales" class="ml-1 rounded bg-red-500/15 px-1 font-semibold text-red-600 dark:text-red-400">
+                                        {{ par.anormales }}
+                                    </span>
+                                </span>
                             </div>
-
-                            <p v-if="!props.camino.pasos.length" class="text-muted-foreground py-10 text-center text-xs">
-                                Este usuario no tiene acciones en el período
-                            </p>
                         </div>
+                        <p v-if="!props.transiciones.length" class="text-muted-foreground py-8 text-center text-xs">
+                            Falta secuencia para calcular saltos
+                        </p>
                     </CardContent>
                 </Card>
             </div>
+
+            <!-- El camino del usuario: ancho completo, con filtros y agrupación -->
+            <Card>
+                <CardHeader class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <div>
+                        <CardTitle class="text-sm"> Camino de {{ props.camino.usuario ?? 'sin usuario' }} </CardTitle>
+                        <p class="text-muted-foreground text-xs">
+                            Salto anormal cuando supera {{ props.camino.umbral_min }} min ({{ props.filtro.factor }}× la mediana de este usuario,
+                            con piso de {{ props.filtro.umbral }} min). Foco «{{ props.opciones.focos[props.filtro.foco] }}».
+                            <span :class="anomaliasCamino ? 'font-semibold text-red-600' : ''">{{ anomaliasCamino }} salto(s) anormal(es).</span>
+                            <span v-if="pausasCamino">
+                                · {{ pausasCamino }} pausa(s): el usuario estuvo más de {{ props.opciones.pausa_min }} min fuera o el navegador
+                                avisó que dejó la pestaña; esas no se consideran anomalía.
+                            </span>
+                        </p>
+                    </div>
+                </CardHeader>
+                <CardContent class="space-y-3">
+                    <!-- Filtros: primero los segmentos con su conteo -->
+                    <div class="border-sidebar-border/60 flex w-fit overflow-hidden rounded-lg border">
+                        <button
+                            v-for="opcion in opcionesModoCamino"
+                            :key="opcion.valor"
+                            @click="modoCamino = opcion.valor"
+                            class="flex cursor-pointer flex-col items-start px-3 py-1.5 transition-colors"
+                            :class="modoCamino === opcion.valor ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'"
+                        >
+                            <span class="text-sm leading-none font-bold">{{ numero(opcion.conteo) }}</span>
+                            <span class="mt-0.5 text-[10px] font-medium uppercase">{{ opcion.texto }}</span>
+                        </button>
+                    </div>
+
+                    <!-- Luego los controles pesados -->
+                    <div class="flex flex-wrap items-center gap-2">
+                        <label class="text-muted-foreground flex items-center gap-1.5 text-[11px]">
+                            Usuario con historial
+                            <select
+                                :value="seleccionUsuario"
+                                @change="cambiarUsuario"
+                                aria-label="Filtrar el camino por usuario con historial"
+                                class="border-sidebar-border/60 bg-background text-foreground h-8 rounded-md border px-2 text-xs"
+                            >
+                                <option value="">El más activo</option>
+                                <option v-for="usuario in props.usuarios_historial" :key="usuario.id" :value="usuario.id">
+                                    {{ usuario.nombre }}
+                                </option>
+                            </select>
+                        </label>
+                        <button
+                            @click="agruparCamino = !agruparCamino"
+                            class="flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors"
+                            :class="
+                                agruparCamino
+                                    ? 'border-primary/40 bg-primary/10 text-primary'
+                                    : 'border-sidebar-border/60 text-muted-foreground hover:text-foreground'
+                            "
+                            :title="
+                                agruparCamino ? 'Agrupa pasos iguales seguidos en una fila con ×N' : 'Muestra cada paso por separado'
+                            "
+                        >
+                            <Layers class="h-3.5 w-3.5" />
+                            {{ agruparCamino ? 'Agrupado' : 'Detallado' }}
+                        </button>
+                    </div>
+
+                    <p v-if="props.camino.ocultos > 0" class="text-muted-foreground text-[11px]">
+                        Se omiten {{ props.camino.ocultos }} pasos más antiguos de {{ props.camino.pasos.length }} mostrados.
+                    </p>
+
+                    <div class="max-h-[560px] space-y-3 overflow-y-auto pr-1">
+                        <div v-for="dia in caminoPorDia" :key="dia.dia">
+                            <p class="text-muted-foreground mb-1 font-mono text-[10px] tracking-widest uppercase">Día {{ dia.dia }}</p>
+
+                            <div v-for="(grupo, indiceGrupo) in dia.grupos" :key="dia.dia + '-' + indiceGrupo">
+                                <!-- El aviso del navegador no es una acción: separa y explica la pausa -->
+                                <div v-if="grupo[0].tipo === 'marcador'" class="flex items-center gap-2 py-1 pl-3">
+                                    <span class="border-sidebar-border flex-1 border-t border-dashed" />
+                                    <span
+                                        class="text-muted-foreground bg-muted/60 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                    >
+                                        <LogOut class="h-3 w-3" />
+                                        {{ grupo[0].etiqueta }} · {{ grupo[0].hora.slice(6) }}
+                                        <span v-if="grupo[0].ip" class="font-mono opacity-70">· IP {{ grupo[0].ip }}</span>
+                                    </span>
+                                    <span class="border-sidebar-border flex-1 border-t border-dashed" />
+                                </div>
+
+                                <template v-else>
+                                    <!-- El intervalo vive entre grupos: así se ve el tiempo perdido -->
+                                    <div v-if="grupo[0].intervalo_seg !== null" class="flex items-center gap-2 py-0.5 pl-3">
+                                        <span
+                                            class="h-5 w-px"
+                                            :class="
+                                                grupo[0].anormal
+                                                    ? 'bg-red-500'
+                                                    : grupo[0].pausa
+                                                      ? 'border-sidebar-border border-l border-dashed'
+                                                      : 'bg-sidebar-border'
+                                            "
+                                        />
+                                        <span
+                                            class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                            :class="
+                                                grupo[0].anormal
+                                                    ? 'bg-red-500/15 text-red-600 ring-1 ring-red-500/40 dark:text-red-400'
+                                                    : 'bg-muted text-muted-foreground'
+                                            "
+                                        >
+                                            <TriangleAlert v-if="grupo[0].anormal" class="h-3 w-3" />
+                                            {{ tiempoLegible(grupo[0].intervalo_seg) }}
+                                            <span v-if="grupo[0].pausa" class="font-normal">sin el sistema</span>
+                                        </span>
+                                    </div>
+
+                                    <div
+                                        class="flex items-start gap-2 rounded-md border px-2.5 py-1.5"
+                                        :class="
+                                            grupo[0].anormal ? 'border-red-500/50 bg-red-500/5' : 'border-sidebar-border/50 bg-background'
+                                        "
+                                    >
+                                        <span class="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" :class="colorPunto(grupo[0])" />
+
+                                        <div class="min-w-0 flex-1">
+                                            <div class="flex items-center gap-2">
+                                                <span class="text-muted-foreground w-[80px] shrink-0 font-mono text-[11px]">
+                                                    {{ grupo[0].hora.slice(6) }}
+                                                </span>
+                                                <span class="text-foreground min-w-0 truncate text-xs font-medium">
+                                                    {{ grupo[0].etiqueta }}
+                                                </span>
+                                                <span
+                                                    v-if="grupo.length > 1"
+                                                    class="bg-primary/10 text-primary shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold"
+                                                    :title="`${grupo.length} pasos iguales seguidos, hasta ${grupo[grupo.length - 1].hora.slice(6)}`"
+                                                >
+                                                    ×{{ grupo.length }}
+                                                </span>
+                                                <span
+                                                    v-if="grupo[0].otras"
+                                                    class="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700 dark:text-emerald-400"
+                                                    :title="`${grupo[0].otras} acción(es) de negocio más en la misma petición`"
+                                                >
+                                                    +{{ grupo[0].otras }}
+                                                </span>
+                                                <span
+                                                    v-if="grupo[0].entidad"
+                                                    class="text-muted-foreground hidden shrink-0 font-mono text-[10px] sm:inline"
+                                                >
+                                                    {{ grupo[0].entidad }}
+                                                </span>
+                                                <span class="text-muted-foreground hidden min-w-0 flex-1 truncate font-mono text-[10px] lg:inline">
+                                                    /{{ grupo[0].ruta }}
+                                                </span>
+                                                <span
+                                                    class="border-sidebar-border/60 text-muted-foreground shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] uppercase"
+                                                >
+                                                    {{ grupo[0].metodo }}
+                                                </span>
+                                                <span
+                                                    class="text-muted-foreground shrink-0 font-mono text-[9px]"
+                                                    :title="grupo[0].ip ? `Dirección IP de origen: ${grupo[0].ip}` : 'La IP no está disponible'"
+                                                >
+                                                    IP: {{ grupo[0].ip ?? 'no disponible' }}
+                                                </span>
+                                                <span
+                                                    v-if="pasoFalla(grupo[0])"
+                                                    class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] text-amber-700 dark:text-amber-400"
+                                                >
+                                                    {{ grupo[0].status ?? 'rechazada' }}
+                                                </span>
+                                                <span class="text-muted-foreground w-[52px] shrink-0 text-right font-mono text-[10px]">
+                                                    {{ duracionLegible(grupo[0].duracion_ms) }}
+                                                </span>
+                                            </div>
+
+                                            <p
+                                                v-if="grupo[0].error || grupo[0].detalle"
+                                                class="mt-1 truncate pl-[88px] text-[11px]"
+                                                :class="grupo[0].error ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'"
+                                            >
+                                                {{ grupo[0].error ?? grupo[0].detalle }}
+                                            </p>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+                        </div>
+
+                        <p v-if="!pasosCaminoVisibles.length" class="text-muted-foreground py-10 text-center text-xs">
+                            {{
+                                props.camino.pasos.length
+                                    ? 'Ningún paso coincide con este filtro'
+                                    : 'Este usuario no tiene acciones en el período'
+                            }}
+                        </p>
+                    </div>
+                </CardContent>
+            </Card>
 
             <!-- Ritmo por usuario -->
             <Card>
@@ -656,37 +774,8 @@ onUnmounted(() => observadorTema?.disconnect());
                 </CardContent>
             </Card>
 
-            <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
-                <!-- Transiciones típicas -->
-                <Card class="xl:col-span-1">
-                    <CardHeader>
-                        <CardTitle class="text-sm">Saltos más frecuentes</CardTitle>
-                        <p class="text-muted-foreground text-xs">De una acción a la siguiente, con su tiempo promedio.</p>
-                    </CardHeader>
-                    <CardContent class="space-y-1.5">
-                        <div
-                            v-for="par in props.transiciones"
-                            :key="par.de + par.a"
-                            class="border-sidebar-border/40 flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]"
-                        >
-                            <span class="text-foreground min-w-0 truncate">
-                                {{ par.de }} <span class="text-muted-foreground">→</span> {{ par.a }}
-                            </span>
-                            <span class="text-muted-foreground shrink-0 font-mono">
-                                {{ par.veces }}× · {{ par.promedio_min }} min
-                                <span v-if="par.anormales" class="ml-1 rounded bg-red-500/15 px-1 font-semibold text-red-600 dark:text-red-400">
-                                    {{ par.anormales }}
-                                </span>
-                            </span>
-                        </div>
-                        <p v-if="!props.transiciones.length" class="text-muted-foreground py-8 text-center text-xs">
-                            Falta secuencia para calcular saltos
-                        </p>
-                    </CardContent>
-                </Card>
-
-                <!-- Bitácora cruda -->
-                <Card class="xl:col-span-2">
+            <!-- Bitácora cruda -->
+            <Card>
                     <CardHeader class="flex flex-row items-start justify-between gap-3">
                         <div>
                             <CardTitle class="text-sm">Bitácora</CardTitle>
@@ -831,8 +920,7 @@ onUnmounted(() => observadorTema?.disconnect());
                             </table>
                         </div>
                     </CardContent>
-                </Card>
-            </div>
+            </Card>
 
             <div class="mt-8">
                 <Card>

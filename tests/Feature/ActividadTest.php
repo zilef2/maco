@@ -21,9 +21,11 @@ class ActividadTest extends TestCase
         $superadmin = $this->superadmin();
         $usuario = User::factory()->create(['name' => 'Usuario con historial']);
 
-        $incluida = $this->registro($usuario, '2026-11-05 08:15:00', 'POST', ActividadRegistro::TIPO_ACCION, '10.0.0.8');
+        // El rango del filtro llega en hora local (Bogotá, UTC-5): 08:15 y 09:00
+        // locales son 13:15 y 14:00 en la base, que guarda todo en UTC.
+        $incluida = $this->registro($usuario, '2026-11-05 13:15:00', 'POST', ActividadRegistro::TIPO_ACCION, '10.0.0.8');
         $excluidaPorFecha = $this->registro($usuario, '2026-11-06 18:30:00', 'POST', ActividadRegistro::TIPO_ACCION, '10.0.0.8');
-        $excluidaPorMetodo = $this->registro($usuario, '2026-11-05 09:00:00', 'GET', ActividadRegistro::TIPO_PETICION, '10.0.0.8');
+        $excluidaPorMetodo = $this->registro($usuario, '2026-11-05 14:00:00', 'GET', ActividadRegistro::TIPO_PETICION, '10.0.0.8');
 
         $response = $this->actingAs($superadmin)->get(route('Actividad.index', [
             'bitacora_desde' => '2026-11-05T08:00',

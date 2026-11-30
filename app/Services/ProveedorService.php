@@ -66,6 +66,7 @@ class ProveedorService
             'tipo_proveedor' => Proveedor::TIPOS_PROVEEDOR,
             'estado' => Proveedor::ESTADOS,
             'forma_pago' => Proveedor::FORMAS_PAGO,
+            'categoria' => $this->listas->nombresByCategoriaAndSubcategoria('proveedor', 'categoria'),
             'ciudad' => $this->listas->nombresByCategoriaAndSubcategoria('ciudad', 'general'),
         ];
     }

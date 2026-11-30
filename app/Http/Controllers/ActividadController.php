@@ -109,7 +109,7 @@ class ActividadController extends Controller
         $umbralMin = $this->enteroFiltro((int) $request->query('umbral', 10), self::UMBRALES_PERMITIDOS, 10);
         $foco = $this->textoFiltro((string) $request->query('foco', 'todo'), self::FOCOS, 'todo');
 
-        $desde = now()->startOfDay()->subDays($dias - 1);
+        $desde = now($this->zonaHoraria())->startOfDay()->subDays($dias - 1)->utc();
         $series = $this->enfocar($this->seriesPorUsuario($desde), $foco);
         $usuariosConHistorial = $this->usuariosConHistorial();
 
@@ -165,8 +165,8 @@ class ActividadController extends Controller
                 'camino_usuario' => $caminoUsuarioId,
             ],
             'bitacoraFiltro' => [
-                'desde' => $bitacoraDesde->format('Y-m-d\TH:i'),
-                'hasta' => $bitacoraHasta->format('Y-m-d\TH:i'),
+                'desde' => $this->local($bitacoraDesde)->format('Y-m-d\TH:i'),
+                'hasta' => $this->local($bitacoraHasta)->format('Y-m-d\TH:i'),
                 'usuario' => $bitacoraUsuarioId,
                 'tipo' => $bitacoraTipo,
                 'metodo' => $bitacoraMetodo,
@@ -218,7 +218,7 @@ class ActividadController extends Controller
 
         return $registros->through(fn (ActividadRegistro $registro) => [
             'id' => $registro->id,
-            'cuando' => $registro->created_at?->format('d-m H:i:s'),
+            'cuando' => $registro->created_at ? $this->local($registro->created_at)->format('d-m H:i:s') : null,
             'usuario' => $registro->nombre_usuario ?? 'Sin usuario',
             'tipo' => $registro->tipo,
             'etiqueta' => $this->etiqueta((object) [
@@ -263,9 +263,13 @@ class ActividadController extends Controller
         }
 
         try {
-            $fecha = Carbon::createFromFormat('!Y-m-d\TH:i', $valor);
+            $fecha = Carbon::createFromFormat('!Y-m-d\TH:i', $valor, $this->zonaHoraria());
 
-            return $fecha->format('Y-m-d\TH:i') === $valor ? $fecha : null;
+            if ($fecha->format('Y-m-d\TH:i') !== $valor) {
+                return null;
+            }
+
+            return $fecha->utc();
         } catch (\Throwable) {
             return null;
         }
@@ -453,7 +457,7 @@ class ActividadController extends Controller
                     continue;
                 }
 
-                $hora = (int) Carbon::parse($paso->created_at)->format('G');
+                $hora = (int) $this->local($paso->created_at)->format('G');
                 $acciones++;
                 $porHora[$hora]++;
 
@@ -513,10 +517,10 @@ class ActividadController extends Controller
             'escrituras' => $base['escrituras'],
             'negocios' => $base['negocios'],
             'fallidas' => $base['fallidas'],
-            'desde' => $desde->format('Y-m-d'),
-            'hasta' => now()->format('Y-m-d'),
+            'desde' => $this->local($desde)->format('Y-m-d'),
+            'hasta' => $this->local(now())->format('Y-m-d'),
             'picos' => $picos,
-            'generado_en' => now()->format('H:i:s'),
+            'generado_en' => $this->local(now())->format('H:i:s'),
         ];
     }
 
@@ -682,7 +686,7 @@ class ActividadController extends Controller
                 'mediana_min' => round($this->mediana($intervalos) / 60, 1),
                 'umbral_min' => round($umbral / 60, 1),
                 'max_min' => round(($intervalos === [] ? 0 : max($intervalos)) / 60, 1),
-                'ultima' => Carbon::parse($serie->last()->created_at)->format('d-m H:i'),
+                'ultima' => $this->local($serie->last()->created_at)->format('d-m H:i'),
                 'ultima_accion' => $this->etiqueta($serie->last()),
             ];
         }
@@ -715,7 +719,7 @@ class ActividadController extends Controller
                 && $paso['intervalo'] > $umbral;
 
             $filas[] = [
-                'hora' => Carbon::parse($fila->created_at)->format('d-m H:i:s'),
+                'hora' => $this->local($fila->created_at)->format('d-m H:i:s'),
                 'etiqueta' => $this->etiqueta($fila),
                 'ruta' => $fila->ruta_uri,
                 'metodo' => $fila->metodo,
@@ -797,6 +801,18 @@ class ActividadController extends Controller
         usort($filas, fn (array $a, array $b) => $b['veces'] <=> $a['veces']);
 
         return array_slice($filas, 0, 12);
+    }
+
+    /** Zona horaria con la que se le muestra la hora al usuario. */
+    private function zonaHoraria(): string
+    {
+        return (string) (config('app.display_timezone') ?: config('app.timezone', 'UTC'));
+    }
+
+    /** Convierte una fecha (guardada en UTC) a la hora local del negocio. */
+    private function local(mixed $valor): Carbon
+    {
+        return Carbon::parse($valor, config('app.timezone'))->setTimezone($this->zonaHoraria());
     }
 
     /** "Eliminó · OrdenProduccion": legible sin conocer los controladores. */

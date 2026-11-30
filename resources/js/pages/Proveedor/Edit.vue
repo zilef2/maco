@@ -105,24 +105,47 @@ const {
     cargar: cargarTipo,
 } = useSeleccionConOtro(form, 'tipo_proveedor', () => opcionesDe('tipo_proveedor'), 'Escribe el tipo de proveedor.');
 
-const REGEX_SOLO_NUMEROS = /^\d+$/;
+/** Teléfonos colombianos: fijo y celular van los dos en 10 dígitos exactos. */
+const LARGO_TELEFONO = 10;
+const DIGITOS_MINIMOS_NIT = 7;
+const FORMATO_TELEFONO = new RegExp(`^\\d{${LARGO_TELEFONO}}$`);
+/** NIT en el formato de Colombia: dígitos, puntos y un guion antes del control. */
+const FORMATO_NIT = /^\d{1,3}(\.?\d{3}){1,2}\.?\d?-?\d?$/;
+
+const contarDigitos = (valor: string): number => (valor.match(/\d/g) ?? []).length;
 
 const validarTelefono = (campo: 'telefono_principal' | 'celular_contacto'): boolean => {
     const valor = String((form as any)[campo] ?? '');
+    // Vacío: lo decide validarRequeridos con el aviso de obligatorio.
     if (valor === '') {
         form.clearErrors(campo);
         return true;
     }
-    if (!REGEX_SOLO_NUMEROS.test(valor)) {
+    if (!FORMATO_TELEFONO.test(valor)) {
         form.setError(
             campo,
-            campo === 'telefono_principal'
-                ? 'El teléfono solo admite números.'
-                : 'El celular solo admite números.'
+            `${campo === 'telefono_principal' ? 'El teléfono' : 'El celular'} debe tener exactamente ${LARGO_TELEFONO} dígitos.`
         );
         return false;
     }
     form.clearErrors(campo);
+    return true;
+};
+
+const validarNit = (): boolean => {
+    const valor = String(form.nit ?? '').trim();
+    if (valor === '') return true;
+
+    if (contarDigitos(valor) < DIGITOS_MINIMOS_NIT) {
+        form.setError('nit', `El NIT debe tener al menos ${DIGITOS_MINIMOS_NIT} dígitos. Ej. 900.123.456-7.`);
+        return false;
+    }
+    if (!FORMATO_NIT.test(valor)) {
+        form.setError('nit', 'El NIT solo lleva números, puntos y un guion antes del dígito de control. Ej. 900.123.456-7.');
+        return false;
+    }
+
+    form.clearErrors('nit');
     return true;
 };
 
@@ -134,21 +157,42 @@ const validarTelefonos = (): boolean => {
 
 const soloDigitos = (valor: string): string => valor.replace(/\D+/g, '');
 
-const bloquearNoDigitos = (event: KeyboardEvent): void => {
+const bloquearLetras = (permitidos: RegExp) => (event: KeyboardEvent): void => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key.length === 1 && !/^\d$/.test(event.key)) {
+    if (event.key.length === 1 && !permitidos.test(event.key)) {
         event.preventDefault();
     }
 };
 
+const bloquearNoDigitos = bloquearLetras(/^\d$/);
+const bloquearLetrasNit = bloquearLetras(/[\d.\-]/);
+
+/** Lo que no sea número, punto o guion no entra; los puntos y guiones no se duplican. */
+const sanitizarNit = (valor: string): string => valor
+    .replace(/[^0-9.\-]/g, '')
+    .replace(/^[.\-]+/, '')
+    .replace(/\.{2,}/g, '.')
+    .replace(/-{2,}/g, '-');
+
+const sanitizarInputNit = (event: Event): void => {
+    const input = event.target as HTMLInputElement;
+    const limpio = sanitizarNit(input.value);
+    if (input.value !== limpio) {
+        input.value = limpio;
+    }
+    form.nit = limpio;
+    validarNit();
+};
+
 const setCampoTelefono = (campo: 'telefono_principal' | 'celular_contacto', valor: string): void => {
-    (form as any)[campo] = soloDigitos(valor);
+    (form as any)[campo] = soloDigitos(valor).slice(0, LARGO_TELEFONO);
     validarTelefono(campo);
 };
 
+/** El teléfono no admite más dígitos de los que marca un número colombiano. */
 const sanitizarInputTelefono = (campo: 'telefono_principal' | 'celular_contacto', event: Event): void => {
     const input = event.target as HTMLInputElement;
-    const limpio = soloDigitos(input.value);
+    const limpio = soloDigitos(input.value).slice(0, LARGO_TELEFONO);
     if (input.value !== limpio) {
         input.value = limpio;
     }
@@ -226,11 +270,12 @@ const closeModal = () => {
 const submit = () => {
     if (!props.proveedora?.id) return;
     const requeridosValidos = validarRequeridos();
+    const nitValido = validarNit();
     const plazoValido = aplicarPlazo();
     const tipoValido = aplicarTipo();
     const telefonosValidos = validarTelefonos();
     const correoValido = validarCorreo();
-    if (!requeridosValidos || !plazoValido || !tipoValido || !telefonosValidos || !correoValido) return;
+    if (!requeridosValidos || !nitValido || !plazoValido || !tipoValido || !telefonosValidos || !correoValido) return;
     form.put(route('Proveedor.update', props.proveedora.id), {
         preserveScroll: true,
         onSuccess: () => {
@@ -409,6 +454,20 @@ watch(
                             class="mt-1 block w-full"
                         />
 
+                        <!-- NIT: solo números, puntos y el guion de control -->
+                        <TextInput
+                            v-else-if="campo === 'nit'"
+                            :id="campo"
+                            :model-value="form[campo]"
+                            type="text"
+                            inputmode="numeric"
+                            class="mt-1 block w-full"
+                            placeholder="Ej. 900.123.456-7"
+                            :error="form.errors[campo]"
+                            @keydown="bloquearLetrasNit"
+                            @input="sanitizarInputNit"
+                        />
+
                         <!-- Teléfono: solo números -->
                         <TextInput
                             v-else-if="campo === 'telefono_principal' || campo === 'celular_contacto'"
@@ -417,6 +476,8 @@ watch(
                             type="tel"
                             inputmode="numeric"
                             class="mt-1 block w-full"
+                            :maxlength="LARGO_TELEFONO"
+                            :placeholder="campo === 'telefono_principal' ? 'Ej. 6041234567' : 'Ej. 3001234567'"
                             :error="form.errors[campo]"
                             @keydown="bloquearNoDigitos"
                             @input="(e: Event) => sanitizarInputTelefono(campo as 'telefono_principal' | 'celular_contacto', e)"
@@ -615,11 +676,15 @@ watch(
                             type="tel"
                             inputmode="numeric"
                             class="mt-1 block w-full"
+                            :maxlength="LARGO_TELEFONO"
                             placeholder="3001234567"
                             :error="form.errors.celular_contacto"
-                            @update:model-value="(valor: string) => setCampoTelefono('celular_contacto', valor)"
+                            @keydown="bloquearNoDigitos"
+                            @input="(e: Event) => sanitizarInputTelefono('celular_contacto', e)"
                         />
-                        <p class="mt-1 text-xs text-muted-foreground">Todos los teléfonos son de Colombia.</p>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                            Todos los teléfonos son de Colombia y van en {{ LARGO_TELEFONO }} dígitos.
+                        </p>
                         <InputError class="mt-1" :message="form.errors.celular_contacto" />
                     </div>
                 </div>
