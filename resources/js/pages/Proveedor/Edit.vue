@@ -220,7 +220,6 @@ const camposObligatorios = [
 ];
 
 const camposOpcionales = [
-    'categoria',
     'que_suministra',
     'observaciones_generales',
 ];
@@ -592,18 +591,7 @@ watch(
                         />
                     </template>
 
-                    <!-- Categoría de lo que suministra: cuero, tela, herraje… -->
-                    <v-select
-                        v-else-if="campo === 'categoria'"
-                        :id="campo"
-                        v-model="form[campo]"
-                        :options="opcionesDe(campo)"
-                        :filterable="true"
-                        :clearable="true"
-                        :taggable="true"
-                        placeholder="Ej. cuero"
-                        class="mt-1 block w-full"
-                    />
+                    
 
                     <!-- Ciudad: permite escribir para buscar entre las opciones -->
                     <v-select

@@ -261,6 +261,20 @@ const sincronizarManejaTalla = (): void => {
 
 watch(() => form.talla_tamano, sincronizarManejaTalla);
 
+/**
+ * El nombre del material tampoco se digita: es el nombre base con su color, el
+ * mismo que arma el servidor y el que muestra el listado.
+ */
+const nombreMaterialAutomatico = computed(() =>
+    `${form.nombre_base ?? ''} ${form.color ?? ''}`.replace(/\s+/g, ' ').trim()
+);
+
+const sincronizarNombreMaterial = (): void => {
+    form.nombre_material = nombreMaterialAutomatico.value;
+};
+
+watch(nombreMaterialAutomatico, sincronizarNombreMaterial);
+
 /** Cada valor escrito en «Agregar variantes», sin filtrar: el servidor crea uno. */
 const valoresNuevos = computed<Array<{ tipo: string; nombre: string }>>(() => [
     ...trozos(form.nuevas_tallas).map((nombre) => ({ tipo: 'talla', nombre })),
@@ -526,6 +540,10 @@ watchEffect(() => {
         Object.keys(codigoUi).forEach((campo) => {
             codigoUi[campo].escribiendo = false;
         });
+        // Desde el prop: abre mostrando el nombre que formaría el servidor hoy, que
+        // es el de la fila sin los espacios de sobra que traían las subidas viejas.
+        form.nombre_material = `${props.Materiala?.nombre_base ?? ''} ${props.Materiala?.color ?? ''}`
+            .replace(/\s+/g, ' ').trim();
         // Se normaliza desde el prop, no desde form: leer form.estado aquí convertiría
         // el efecto en dependiente de sí mismo y desharía el toggle al pulsarlo.
         form.estado = estadoActivo(props.Materiala?.estado) ? 'Activo' : 'Inactivo';
@@ -693,6 +711,20 @@ const update = () => {
                                         </template>
                                     </p>
                                     <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
+                                </div>
+
+                                <!-- nombre material: el nombre base con su color, nunca se digita -->
+                                <div v-else-if="atributosform.idd === 'nombre_material'">
+                                    <InputLabel for="nombre_material" value="Nombre del material" />
+                                    <TextInput id="nombre_material"
+                                        class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60"
+                                        :model-value="nombreMaterialAutomatico" disabled
+                                        placeholder="Se arma con el nombre base y el color" />
+                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                        Es el nombre base más el color, con los espacios de sobra quitados. Se
+                                        recalcula solo: al renombrar la base o cambiar el color, cambia él también.
+                                    </p>
+                                    <InputError class="mt-2" :message="form.errors.nombre_material" />
                                 </div>
 
                                 <!-- par de códigos que forma el prefijo del material -->

@@ -281,6 +281,20 @@ const sincronizarManejaTalla = (): void => {
 
 watch(() => form.talla_tamano, sincronizarManejaTalla);
 
+/**
+ * El nombre del material tampoco se digita: es el nombre base con su color, el
+ * mismo que arma el servidor y el que muestra el listado.
+ */
+const nombreMaterialAutomatico = computed(() =>
+    `${form.nombre_base ?? ''} ${form.color ?? ''}`.replace(/\s+/g, ' ').trim()
+);
+
+const sincronizarNombreMaterial = (): void => {
+    form.nombre_material = nombreMaterialAutomatico.value;
+};
+
+watch(nombreMaterialAutomatico, sincronizarNombreMaterial);
+
 const mayorConsecutivo = (prefijo: string): number =>
     ((props.losSelect?.materiales ?? []) as any[]).reduce((max: number, m: any) => {
         const codigo = String(m?.codigo_material ?? '').toUpperCase();
@@ -549,6 +563,7 @@ watchEffect(() => {
         Object.keys(codigoUi).forEach((campo) => {
             codigoUi[campo].escribiendo = false;
         });
+        sincronizarNombreMaterial();
         generarCodigoMaterial();
     }
 });
@@ -680,6 +695,20 @@ watchEffect(() => {
                                     <InputError class="mt-2" :message="form.errors.codigo_material" />
                                 </div>
 
+                                <!-- nombre material: el nombre base con su color, nunca se digita -->
+                                <div v-else-if="atributosform.idd === 'nombre_material'">
+                                    <InputLabel for="nombre_material" value="Nombre del material" />
+                                    <TextInput id="nombre_material"
+                                        class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60"
+                                        :model-value="nombreMaterialAutomatico" disabled
+                                        placeholder="Se arma con el nombre base y el color" />
+                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                        Es el nombre base más el color, con espacios de sobra quitados. El listado
+                                        muestra este nombre y el servidor lo escribe solo al guardar.
+                                    </p>
+                                    <InputError class="mt-2" :message="form.errors.nombre_material" />
+                                </div>
+
                                 <!-- par de códigos que forma el prefijo del material -->
                                 <div v-else-if="['codigo_categoria', 'codigo_base'].includes(atributosform.idd)">
                                     <InputLabel :for="atributosform.label"
@@ -750,7 +779,14 @@ watchEffect(() => {
                                 <div v-else-if="['unidad_inventario', 'categoria', 'variante_atributo_sugerido', 'modelo_diseno_acabado'].includes(atributosform.idd)">
                                     <InputLabel :for="atributosform.label"
                                         :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
-                                    <v-select v-if="props.losSelect?.[atributosform.idd]?.length"
+
+                                    <!-- Con un código de categoría nuevo no hay lista que sirva: se escribe. -->
+                                    <TextInput v-if="atributosform.idd === 'categoria' && codigoEsOtro('codigo_categoria')"
+                                        :id="atributosform.idd" type="text" class="mt-1 block w-full"
+                                        v-model="form.categoria" placeholder="Nombre de la categoría nueva"
+                                        :error="form.errors.categoria" />
+
+                                    <v-select v-else-if="props.losSelect?.[atributosform.idd]?.length"
                                         :id="atributosform.idd"
                                         class="mt-1 block w-full"
                                         :options="props.losSelect[atributosform.idd]"
@@ -760,7 +796,12 @@ watchEffect(() => {
                                         :placeholder="atributosform.label"
                                     />
                                     <p class="mt-1 text-xs text-red-300 dark:text-red-400" v-else>Falta configurar la subcategoria: {{ atributosform.label }}</p>
-                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                    <p v-if="atributosform.idd === 'categoria'" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                        Están todas las categorías con materiales, más lo parametrizado. Al elegir el
+                                        código de categoría su nombre viene solo, y al escribir «Otro» se escribe el
+                                        nombre acá.
+                                    </p>
+                                    <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                         Se carga desde parámetros (categoría: material).
                                     </p>
                                     <InputError class="mt-2" :message="form.errors[atributosform.idd]" />

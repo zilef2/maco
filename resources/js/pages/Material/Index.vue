@@ -841,6 +841,7 @@ const titulos = [
     { order: 'codigo_base', label: 'codigo_base', type: 'string' },
     { order: 'generico', label: 'generico', type: 'boolean' },
     { order: 'nombre_base', label: 'nombre_base', type: 'string' },
+    { order: 'nombre_material', label: 'nombre_material', type: 'string' },
     { order: 'unidad_inventario', label: 'unidad_inventario', type: 'string' },
     { order: 'existencia_actual', label: 'existencia_actual', type: 'dinero' },
     { order: 'maneja_color', label: 'maneja_color', type: 'boolean' },

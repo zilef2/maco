@@ -23,6 +23,7 @@ import Create from '@/pages/Proveedor/Create.vue';
 import Delete from '@/pages/Proveedor/Delete.vue';
 import Edit from '@/pages/Proveedor/Edit.vue';
 import ImportarProveedorModal from '@/pages/Proveedor/ImportarProveedorModal.vue';
+import CategoriaProveedorModal from '@/pages/Proveedor/CategoriaProveedorModal.vue';
 
 const props = defineProps({
     proveedores: { type: Array as () => any[], default: () => [] },
@@ -74,6 +75,7 @@ const state = reactive({
     editOpen: false,
     deleteOpen: false,
     importOpen: false,
+    categoriaOpen: false,
 });
 
 const filas = computed<any[]>(() => props.proveedores ?? []);
@@ -258,6 +260,13 @@ const limpiarFiltros = () => {
     state.categoriaFiltro = '';
 };
 
+const onCategoriaCreated = (nombre: string) => {
+    // Force refresh of opcionesSelect by triggering a re-fetch would be ideal,
+    // but for now the computed opcionesCategoria will pick it up from preparadas
+    // since it includes all unique categories from existing providers.
+    // If needed, could emit an event to parent to refresh props.opcionesSelect.
+};
+
 const hayFiltros = computed(
     () =>
         state.busqueda.trim() !== '' ||
@@ -370,6 +379,15 @@ const breadcrumbCollapsed = ref(false);
                             Cargar Excel
                         </PrimaryButton>
 
+                        <PrimaryButton
+                            type="button"
+                            class="h-9 bg-violet-600 hover:bg-violet-700 focus:ring-violet-500"
+                            @click="state.categoriaOpen = true"
+                        >
+                            <PlusIcon class="mr-1.5 h-4 w-4" />
+                            Nueva categoría
+                        </PrimaryButton>
+
                         <PrimaryButton type="button" class="h-9" @click="state.createOpen = true">
                             <PlusIcon class="mr-1.5 h-4 w-4" />
                             Nuevo registro
@@ -386,7 +404,7 @@ const breadcrumbCollapsed = ref(false);
                             <input
                                 v-model="state.busqueda"
                                 type="search"
-                                placeholder="Buscar por código, NIT, nombre, categoría, ciudad..."
+                                placeholder="Buscar por código, NIT, nombre, suministra, ciudad..."
                                 class="border-input bg-background text-foreground placeholder:text-muted-foreground focus:border-ring focus:ring-ring/30 h-9 w-full rounded-md border pr-9 pl-9 text-xs shadow-sm focus:ring-2 focus:outline-none"
                             />
                             <button
@@ -708,6 +726,12 @@ const breadcrumbCollapsed = ref(false);
             :Proveedora="state.proveedorSeleccionado"
             :title="state.proveedorSeleccionado?.tipo || 'Tercero'"
             @close="state.deleteOpen = false"
+        />
+
+        <CategoriaProveedorModal
+            :show="state.categoriaOpen"
+            @close="state.categoriaOpen = false"
+            @created="onCategoriaCreated"
         />
     </AppLayout>
 </template>

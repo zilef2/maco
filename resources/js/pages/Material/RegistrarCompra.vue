@@ -483,7 +483,7 @@ const guardar = () => {
                                 <tr class="border-b border-gray-200 bg-gray-50 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-400">
                                     <th scope="col" class="px-3 py-2 font-semibold">Material</th>
                                     <th scope="col" class="w-52 px-3 py-2 font-semibold">
-                                        {{ props.faltantes ? 'Cantidad a comprar' : 'Cantidad sugerida' }}
+                                        {{ props.faltantes ? 'Cantidad a comprar' : 'Cantidad entrante' }}
                                     </th>
                                     <th scope="col" class="w-40 px-3 py-2 text-right font-semibold">Precio</th>
                                     <th scope="col" class="w-36 px-3 py-2 text-right font-semibold">Total</th>

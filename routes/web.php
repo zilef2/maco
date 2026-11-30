@@ -92,6 +92,7 @@ Route::middleware('auth', 'verified')->group(function () {
 	Route::resource("/Proveedor", \App\Http\Controllers\ProveedorController::class);
 	Route::post("/Proveedor/upload-excel", [\App\Http\Controllers\ProveedorController::class, 'uploadExcel'])->name('Proveedor.upload-excel');
 	Route::post("/Proveedor/upload-terceros-excel", [\App\Http\Controllers\ProveedorController::class, 'uploadTercerosExcel'])->name('Proveedor.upload-terceros-excel');
+	Route::post("/Proveedor/categoria", [\App\Http\Controllers\ProveedorController::class, 'storeCategoria'])->name('Proveedor.categoria.store');
 	Route::resource("/Distribucion_por_tallas", \App\Http\Controllers\Distribucion_por_tallasController::class);
 	Route::get("/Material/plantilla-excel", [\App\Http\Controllers\MaterialController::class, 'descargarPlantillaExcel'])->name('Material.plantilla-excel');
 	// Antes del resource: /Material/{material} se lo llevaría el show.

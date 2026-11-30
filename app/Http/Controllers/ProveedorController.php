@@ -8,6 +8,7 @@ use App\Http\Requests\StoreProveedorRequest;
 use App\Http\Requests\UpdateProveedorRequest;
 use App\Jobs\ImportarProveedoresJob;
 use App\Jobs\ImportarTalleresJob;
+use App\Models\ListaDesplegable;
 use App\Services\ExcelProveedoresService;
 use App\Services\ExcelTalleresService;
 use App\Services\ImportacionExcelNotificador;
@@ -128,6 +129,27 @@ class ProveedorController extends Controller
 
             return back()->with('error', 'No se importó nada: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * Crea una nueva categoría de proveedor en las listas desplegables.
+     */
+    public function storeCategoria(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'nombre' => 'required|string|max:255',
+        ]);
+
+        ListaDesplegable::updateOrCreate(
+            [
+                'nombre'       => $validated['nombre'],
+                'categoria'    => 'proveedor',
+                'subcategoria' => 'categoria',
+            ],
+            ['nombre' => $validated['nombre']]
+        );
+
+        return back()->with('success', 'Categoría creada correctamente.');
     }
 
     public function uploadExcel(Request $request, ExcelProveedoresService $excel, ImportacionExcelNotificador $notificador): RedirectResponse

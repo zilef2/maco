@@ -150,9 +150,14 @@ class MaterialController extends Controller {
                 'title'  => $proveedor->nombre,
             ]);
 
+        // El diccionario de códigos manda sobre la lista de parámetros: ver
+        // `categoriasDelFormulario`.
+        $codigosCategoria = MaterialCodigo::opciones(MaterialCodigo::CATEGORIA);
+        $categorias = $this->categoriasDelFormulario($listasDesplegables['categoria'] ?? [], $codigosCategoria);
+
         return [
             'unidad_inventario'         => $listasDesplegables['unidad_inventario'] ?? [],
-            'categoria'                 => $listasDesplegables['categoria'] ?? [],
+            'categoria'                 => $categorias,
             'modelo_diseno_acabado'     => $listasDesplegables['modelo_diseno_acabado'] ?? $listasDesplegables['variante_atributo_sugerido'] ?? $listasDesplegables['variante'] ?? [],
             'variante_atributo_sugerido' => $listasDesplegables['modelo_diseno_acabado'] ?? $listasDesplegables['variante_atributo_sugerido'] ?? $listasDesplegables['variante'] ?? [],
             // Color y talla son de selección única: cada uno sale de su lista.
@@ -163,9 +168,46 @@ class MaterialController extends Controller {
             'unidad_medida'             => $opcionesFicha['unidad_medida'],
             // Los dos códigos del prefijo, con el nombre largo de cada uno: el
             // formulario elige de acá o escribe uno nuevo con «Otro».
-            'codigos_categoria'         => MaterialCodigo::opciones(MaterialCodigo::CATEGORIA),
+            'codigos_categoria'         => $codigosCategoria,
             'codigos_base'              => MaterialCodigo::opciones(MaterialCodigo::BASE),
         ];
+    }
+
+    /**
+     * Las opciones del selector de categoría.
+     *
+     * Parámetros solo tiene lo que alguien escribió a mano (tres nombres), así que
+     * el selector se quedaba corto para los materiales que ya existen. Van primero
+     * los códigos del diccionario — cada uno con la abreviatura que forma su
+     * prefijo — y encima lo parametrizado, sin repetir un nombre ya listado.
+     *
+     * @param  array<int, array<string, mixed>>  $parametrizadas
+     * @param  list<array{abreviatura: string, nombre: string}>  $codigos
+     * @return list<array<string, mixed>>
+     */
+    private function categoriasDelFormulario(array $parametrizadas, array $codigos): array
+    {
+        $opciones = [];
+        $vistos = [];
+
+        foreach ([...$codigos, ...$parametrizadas] as $opcion) {
+            $nombre = trim(strip_tags((string) ($opcion['nombre'] ?? '')));
+            $clave = mb_strtolower($nombre);
+
+            if ($clave === '' || isset($vistos[$clave])) {
+                continue;
+            }
+
+            $vistos[$clave] = true;
+
+            // De lo parametrizado hace falta el id; de un código del diccionario
+            // solo el nombre, y su abreviatura viaja al lado para el formulario.
+            $opciones[] = isset($opcion['abreviatura'])
+                ? ['nombre' => $nombre, 'codigo' => $opcion['abreviatura']]
+                : array_merge($opcion, ['nombre' => $nombre]);
+        }
+
+        return $opciones;
     }
 
     /**

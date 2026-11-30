@@ -111,7 +111,21 @@ class ListaDesplegableSeeder extends Seeder
             ['nombre' => 'XXL', 'categoria' => 'Producto', 'subcategoria' => 'Opciones'],
             ['nombre' => 'Única',            'categoria' => 'Producto', 'subcategoria' => 'Opciones'],
 
-            // ciudad (ficha de terceros: proveedor, taller y empresa externa)
+            // Categoría de proveedores
+        ['nombre' => 'Cuero',                'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Tela',                 'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Herraje',              'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Forro',                'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Suela',                'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Plantilla',            'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Cordón',               'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Adhesivo',             'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Etiqueta',             'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Empaque',              'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Químico',              'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+        ['nombre' => 'Otro',                 'categoria' => 'proveedor', 'subcategoria' => 'categoria'],
+
+        // ciudad (ficha de terceros: proveedor, taller y empresa externa)
             ['nombre' => 'Cali',      'categoria' => 'ciudad', 'subcategoria' => 'general'],
             ['nombre' => 'Bogotá',      'categoria' => 'ciudad', 'subcategoria' => 'general'],
             ['nombre' => 'Barranquilla',      'categoria' => 'ciudad', 'subcategoria' => 'general'],        

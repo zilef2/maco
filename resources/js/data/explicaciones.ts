@@ -653,6 +653,10 @@ export const explicaciones: Explicacion[] = [
             'nombre material',
             'nombre del material',
             'nombre base sugerido',
+            'selector de categoria',
+            'todas las categorias',
+            'parametros material',
+            'nombre del material bloqueado',
         ],
         actualizada: '2026-11-29',
         bloques: [
@@ -703,6 +707,7 @@ export const explicaciones: Explicacion[] = [
                     'La lista se alimenta sola: al guardar un material queda registrado su par con el nombre que tiene arriba (la categoría para el primer tramo, el nombre base para el segundo), y la migración precargó los 59 códigos que ya venían en los materiales.',
                     'Elegir un código trae su nombre largo: con el código de categoría se completa la categoría y con el código base se completa el nombre base. El nombre base igual se puede digitar — es una sugerencia, no un candado.',
                     'La última opción del selector es «Otro: escribir un código nuevo»: cambia a una caja de texto (hasta 3 letras, se normaliza a mayúsculas sin tildes) con un botón para volver a la lista. Lo escrito queda registrado al guardar, así que la próxima vez está entre las opciones.',
+                    'El selector de «Categoría» ya no depende solo de lo escrito a mano en Parámetros (categoría: material), que eran tres nombres: la lista se arma con las categorías del diccionario —todas las que tienen materiales— y encima lo parametrizado, sin repetir. Si se eligió «Otro» en el código de categoría, el nombre de la categoría nueva se digita en ese campo.',
                 ],
             },
             {
@@ -713,7 +718,7 @@ export const explicaciones: Explicacion[] = [
                 tipo: 'lista',
                 items: [
                     'La columna «Material» del listado muestra nombre_material, que es el nombre base con el color que distingue al material: Lona Florentina + Verde = «Lona Florentina Verde». Un material base, que no tiene color, repite su nombre base.',
-                    'Se recalcula solo al guardar (formulario, Excel o ficha), así que cambiar el nombre base o el color arrastra al nombre del material. No se digita en ningún formulario.',
+                    'Se recalcula solo al guardar (formulario, Excel o ficha), así que cambiar el nombre base o el color arrastra al nombre del material. En crear y editar aparece como el campo «Nombre del material», bloqueado, mostrando exactamente lo que el servidor va a guardar.',
                     'La única excepción es un nombre escrito a propósito: si «Nombre del material» del Excel trae un nombre comercial que no sale de la regla (por ejemplo «Plantilla espuma verde transfer Macondas»), ese se respeta y no se pisa.',
                 ],
             },
@@ -734,10 +739,11 @@ export const explicaciones: Explicacion[] = [
             'app/Models/Material.php (aplicarReglaDelCodigo, normalizarCodigo, normalizarFragmento, abreviar, siguienteCodigoDelPar, rechazarNumeroEnCero, familiaDeCodigo, basesDeHijos)',
             'app/Models/Material.php (formarNombreMaterial y aplicarNombreMaterial, en el hook saving; registrarCodigosUsados, en el hook saved)',
             'app/Models/MaterialCodigo.php (registrar y opciones) con database/migrations/2026_11_29_100000_create_material_codigos_table.php (tabla material_codigos y su sembrado desde materials)',
-            'app/Http/Controllers/MaterialController.php (codigos_categoria y codigos_base viajan en losSelect; el código del material no se copia del cliente en store)',
+            'app/Http/Controllers/MaterialController.php (codigos_categoria y codigos_base viajan en losSelect; categoriasDelFormulario arma el selector de categoría con el diccionario más lo parametrizado; el código del material no se copia del cliente en store)',
             'app/Services/PlantillasExcelService.php (columnas y ejemplos del formato de materiales)',
             'app/Services/ExcelMaterialesService.php (el formato del código y la columna «Base si o no», que es la única que define el rol)',
-            'resources/js/pages/Material/Create.vue y Edit.vue (selectores de código con «Otro», nombre base sugerido y el toggle de estado en el encabezado)',
+            'resources/js/pages/Material/Create.vue y Edit.vue (selectores de código con «Otro», nombre base sugerido, campo bloqueado de nombre del material y el toggle de estado en el encabezado)',
+            'resources/js/pages/Material/Index.vue (titulos manda los campos del modal; la columna «Material» lee nombre_material antes que nombre_base)',
         ],
     },
     {

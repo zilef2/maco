@@ -157,15 +157,21 @@ const sanitizarInputNit = (event: Event): void => {
     form.nit = limpio;
 };
 
-/** El teléfono no admite más dígitos de los que marca un número colombiano. */
-const sanitizarTelefono = (valor: string): string => soloDigitos(valor).slice(0, LARGO_TELEFONO);
+/** El teléfono debe tener exactamente 10 dígitos como máximo y mínimo. */
+const sanitizarTelefono = (valor: string): string =>
+    soloDigitos(valor).slice(0, LARGO_TELEFONO);
+
+const esTelefonoValido = (valor: string): boolean =>
+    sanitizarTelefono(valor).length >= 10;
 
 const sanitizarInputTelefono = (campo: string, event: Event): void => {
     const input = event.target as HTMLInputElement;
     const limpio = sanitizarTelefono(input.value);
+
     if (input.value !== limpio) {
         input.value = limpio;
     }
+
     setCampo(campo, limpio);
 };
 
@@ -229,6 +235,7 @@ const validarCorreo = (): boolean => {
 };
 
 const validarTelefonos = (): boolean => {
+
     let valido = true;
     for (const campo of ['telefono_principal', 'celular_contacto'] as const) {
         const valor = String((form as any)[campo] ?? '');
@@ -244,6 +251,7 @@ const validarTelefonos = (): boolean => {
             form.clearErrors(campo);
         }
     }
+
     return valido;
 };
 
@@ -543,24 +551,6 @@ watch(
             </div>
 
             <div class="my-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                <div>
-                    <InputLabel for="categoria" value="Categoría" />
-                    <v-select
-                        id="categoria"
-                        v-model="form.categoria"
-                        :options="opcionesDe('categoria')"
-                        :filterable="true"
-                        :clearable="true"
-                        :taggable="true"
-                        placeholder="Ej. cuero"
-                        class="mt-1 block w-full"
-                    />
-                    <p class="mt-1 text-xs text-muted-foreground">
-                        Tipo de insumo que entrega (cuero, tela, herraje): con esto se filtra el listado.
-                    </p>
-                    <InputError class="mt-1" :message="form.errors.categoria" />
-                </div>
-
                 <div>
                     <InputLabel for="que_suministra" value="Qué suministra" />
                     <TextInput
