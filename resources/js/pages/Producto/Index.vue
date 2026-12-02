@@ -63,6 +63,23 @@ const props = defineProps({
 const breadcrumbCollapsed = ref(false);
 
 /* --------------------------------------------------------------------------
+ * Foto del producto en el listado.
+ *
+ * La miniatura de la columna «Foto» se dibuja a FOTO_MINIATURA_PX y, al pasar
+ * el mouse, se abre una vista previa ampliada al FOTO_AMPLIACION_PORCENTAJE por
+ * ciento de ese tamaño (600 = seis veces más grande, 384 px).
+ * ------------------------------------------------------------------------ */
+
+/** Lado de la miniatura de la columna «Foto», en px. */
+const FOTO_MINIATURA_PX = 64;
+/** Ampliación de la vista previa al pasar el mouse, en % de la miniatura. */
+const FOTO_AMPLIACION_PORCENTAJE = 600;
+/** Lado de la vista previa, derivado de las dos constantes anteriores (384 px). */
+const FOTO_VISTA_PREVIA_PX = Math.round((FOTO_MINIATURA_PX * FOTO_AMPLIACION_PORCENTAJE) / 100);
+/** Separación entre el cursor y la vista previa, para no taparlo. */
+const FOTO_MARGEN_CURSOR_PX = 16;
+
+/* --------------------------------------------------------------------------
  * Tabla 100% en cliente con carga por bloques.
  *
  * La vista abre al instante (esqueleto) y el listado se pide de 10 en 10 a
@@ -250,7 +267,7 @@ const cargando = ref(false);
 const columnas = [
     { key: 'Codigo_interno', label: 'Código', sortable: true, align: 'left', headerClass: 'min-w-[120px]', cellClass: 'min-w-[120px]' },
     { key: 'Titulo_Shopify', label: 'Producto', sortable: true, align: 'left', headerClass: 'min-w-[260px]', cellClass: 'min-w-[260px]' },
-    { key: 'fotos', label: 'Foto', sortable: false, align: 'left', headerClass: 'w-[44px]', cellClass: 'w-[44px]' },
+    { key: 'fotos', label: 'Foto', sortable: false, align: 'left', headerClass: 'w-[88px]', cellClass: 'w-[88px]' },
     { key: 'cantidad', label: 'Cantidad', sortable: false, align: 'right', headerClass: 'w-[100px]', cellClass: 'w-[100px]' },
     { key: 'Categoria_original', label: 'Categoría', sortable: true, align: 'left', headerClass: 'hidden min-w-[190px] lg:table-cell', cellClass: 'hidden min-w-[190px] lg:table-cell' },
     { key: 'Control_de_variante', label: 'Variante', sortable: true, align: 'left', headerClass: 'hidden min-w-[170px] xl:table-cell', cellClass: 'hidden min-w-[170px] xl:table-cell' },
@@ -440,6 +457,52 @@ const fotoAmpliada = ref<any | null>(null);
 const abrirFotos = (producto: any) => {
     if (fotosDe(producto).length) fotoAmpliada.value = producto;
 };
+
+// Vista previa ampliada de la miniatura: se ancla al cursor y se recoge para
+// no salirse de la ventana por la derecha ni por abajo.
+const vistaPrevia = ref<{ url: string; alt: string; x: number; y: number } | null>(null);
+
+const mostrarVistaPrevia = (evento: MouseEvent, producto: any) => {
+    const foto = fotoPrincipal(producto);
+    if (!foto) return;
+    vistaPrevia.value = {
+        url: foto.url,
+        alt: `${producto.Codigo_interno || producto.Titulo_Shopify} — ${foto.etiqueta ?? 'Foto'}`,
+        x: evento.clientX,
+        y: evento.clientY,
+    };
+};
+
+const moverVistaPrevia = (evento: MouseEvent) => {
+    if (!vistaPrevia.value) return;
+    vistaPrevia.value = { ...vistaPrevia.value, x: evento.clientX, y: evento.clientY };
+};
+
+const ocultarVistaPrevia = () => {
+    vistaPrevia.value = null;
+};
+
+const estiloVistaPrevia = computed(() => {
+    if (!vistaPrevia.value) return {};
+    const { x, y } = vistaPrevia.value;
+    const ancho = FOTO_VISTA_PREVIA_PX;
+    const alto = FOTO_VISTA_PREVIA_PX;
+
+    // Si el cursor está cerca del borde, la vista previa pasa al otro lado.
+    let izquierda = x + FOTO_MARGEN_CURSOR_PX;
+    let arriba = y + FOTO_MARGEN_CURSOR_PX;
+    if (typeof window !== 'undefined') {
+        const margen = 8;
+        if (izquierda + ancho + margen > window.innerWidth) {
+            izquierda = Math.max(margen, x - ancho - FOTO_MARGEN_CURSOR_PX);
+        }
+        if (arriba + alto + margen > window.innerHeight) {
+            arriba = Math.max(margen, window.innerHeight - alto - margen);
+        }
+    }
+
+    return { left: `${izquierda}px`, top: `${arriba}px` };
+});
 
 const tallasDe = (producto: any): string[] => {
     const lista = producto?.distribuciones_por_tallas ?? producto?.distribucionesPorTallas ?? [];
@@ -1097,9 +1160,13 @@ const recargar = () => {
                                 <td class="px-3 py-3 align-top">
                                     <button v-if="fotoPrincipal(producto)" type="button"
                                         @click="abrirFotos(producto)"
+                                        @mouseenter="mostrarVistaPrevia($event, producto)"
+                                        @mousemove="moverVistaPrevia"
+                                        @mouseleave="ocultarVistaPrevia"
                                         :title="`Ver las fotos de ${producto.Codigo_interno || producto.Titulo_Shopify}`"
                                         :aria-label="`Ver las fotos de ${producto.Codigo_interno || producto.Titulo_Shopify}`"
-                                        class="block h-5 w-5 overflow-hidden rounded border border-border bg-muted/40 transition hover:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+                                        class="block overflow-hidden rounded-lg border border-border bg-muted/40 shadow-sm transition hover:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                                        :style="{ width: `${FOTO_MINIATURA_PX}px`, height: `${FOTO_MINIATURA_PX}px` }">
                                         <img :src="fotoPrincipal(producto)?.url"
                                             :alt="producto.Codigo_interno || producto.Titulo_Shopify"
                                             class="h-full w-full object-cover" loading="lazy" />
@@ -1404,6 +1471,16 @@ const recargar = () => {
                         </figure>
                     </div>
                 </div>
+            </div>
+        </Teleport>
+
+        <!-- Vista previa ampliada de la miniatura: sigue al cursor y no captura el mouse -->
+        <Teleport to="body">
+            <div v-if="vistaPrevia"
+                class="pointer-events-none fixed z-[130] rounded-lg border border-border bg-card p-1 shadow-2xl"
+                :style="estiloVistaPrevia" aria-hidden="true">
+                <img :src="vistaPrevia.url" :alt="vistaPrevia.alt" class="block rounded object-contain"
+                    :style="{ width: `${FOTO_VISTA_PREVIA_PX}px`, height: `${FOTO_VISTA_PREVIA_PX}px` }" />
             </div>
         </Teleport>
     </AppLayout>

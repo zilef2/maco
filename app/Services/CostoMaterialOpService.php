@@ -197,69 +197,36 @@ class CostoMaterialOpService
     public function lineas(OrdenProduccion $op, ?int $metodo = null): array
     {
         $metodo ??= $this->metodo();
-        $cantidades = $this->cantidadesPorProducto($op);
-        $cantidadesMateriales = $this->cantidadesPorMaterial($op);
-        $unidades = $this->unidadesPorMaterial($op);
+        $unidades = $this->concretos->unidadesPorTalla($op);
+        $unidadesFicha = $this->unidadesPorMaterial($op);
 
-        // El precio se toma del material concreto que la OP eligió para cada
-        // línea genérica de la ficha, no del genérico de la familia.
+        // El precio se toma del hijo de cada talla, no del genérico de la familia.
         $concretos = $this->concretos->mapaDeOrden($op);
 
         // Consumo agregado por material: consumo_estandar de la ficha × unidades
-        // del producto o material procesado que produce la OP.
+        // de la talla que lo gasta.
         $necesidad = [];
+
         foreach ($this->productos($op) as $producto) {
-            $cantidad = (float) ($cantidades[$producto->id] ?? 0);
-            if ($cantidad <= 0) {
-                continue;
-            }
-
-            $ficha = $producto->fichaTecnica->first();
-            if (!$ficha) {
-                continue;
-            }
-
-            foreach ($ficha->materiales as $fila) {
-                $materialId = $this->concretos->resolver(
-                    $concretos,
-                    OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
-                    (int) $producto->id,
-                    (int) $fila->material_componente_id
-                );
-                if ($materialId <= 0) {
-                    continue;
-                }
-
-                $necesidad[$materialId] = ($necesidad[$materialId] ?? 0)
-                    + (float) $fila->consumo_estandar * $cantidad;
-            }
+            $this->sumarFicha(
+                $necesidad,
+                $producto->fichaTecnica->first(),
+                $concretos,
+                OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
+                (int) $producto->id,
+                $unidades[OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO][(int) $producto->id] ?? []
+            );
         }
 
         foreach ($this->materialesObjetivo($op) as $materialObjetivo) {
-            $cantidad = (float) ($cantidadesMateriales[$materialObjetivo->id] ?? 0);
-            if ($cantidad <= 0) {
-                continue;
-            }
-
-            $ficha = $materialObjetivo->fichaTecnica->first();
-            if (!$ficha) {
-                continue;
-            }
-
-            foreach ($ficha->materiales as $fila) {
-                $materialId = $this->concretos->resolver(
-                    $concretos,
-                    OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
-                    (int) $materialObjetivo->id,
-                    (int) $fila->material_componente_id
-                );
-                if ($materialId <= 0) {
-                    continue;
-                }
-
-                $necesidad[$materialId] = ($necesidad[$materialId] ?? 0)
-                    + (float) $fila->consumo_estandar * $cantidad;
-            }
+            $this->sumarFicha(
+                $necesidad,
+                $materialObjetivo->fichaTecnica->first(),
+                $concretos,
+                OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
+                (int) $materialObjetivo->id,
+                $unidades[OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL][(int) $materialObjetivo->id] ?? []
+            );
         }
 
         if (empty($necesidad)) {
@@ -276,7 +243,7 @@ class CostoMaterialOpService
             $lineas[$materialId] = [
                 'material_id' => $materialId,
                 'nombre' => $this->nombreMaterial($material, $materialId),
-                'unidad' => $unidades[$materialId] ?? 'u',
+                'unidad' => $unidadesFicha[$materialId] ?? 'u',
                 'cantidad' => round($cantidad, 4),
                 'precio_unitario' => $precio,
                 'costo_total' => round($precio * $cantidad, 2),
@@ -284,6 +251,42 @@ class CostoMaterialOpService
         }
 
         return $lineas;
+    }
+
+    /**
+     * Suma al consumo agregado lo que la ficha de un objetivo gasta por las
+     * unidades de cada una de sus tallas.
+     *
+     * @param  array<int, float>  $necesidad
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $concretos
+     * @param  array<string, float>  $porTalla
+     */
+    private function sumarFicha(
+        array &$necesidad,
+        mixed $ficha,
+        array $concretos,
+        string $tipo,
+        int $objetivoId,
+        array $porTalla
+    ): void {
+        if (!$ficha || array_sum($porTalla) <= 0) {
+            return;
+        }
+
+        foreach ($ficha->materiales as $fila) {
+            $reparto = $this->concretos->repartir(
+                $concretos,
+                $tipo,
+                $objetivoId,
+                (int) $fila->material_componente_id,
+                $porTalla
+            );
+
+            foreach ($reparto as $materialId => $unidades) {
+                $necesidad[$materialId] = ($necesidad[$materialId] ?? 0)
+                    + (float) $fila->consumo_estandar * $unidades;
+            }
+        }
     }
 
     /**
@@ -295,36 +298,45 @@ class CostoMaterialOpService
     {
         $unidades = [];
         $concretos = $this->concretos->mapaDeOrden($op);
+        $porTalla = $this->concretos->unidadesPorTalla($op);
 
-        foreach ($this->productos($op) as $producto) {
-            foreach ($producto->fichaTecnica as $ficha) {
-                foreach ($ficha->materiales as $fila) {
-                    $materialId = $this->concretos->resolver(
-                        $concretos,
-                        OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
-                        (int) $producto->id,
-                        (int) $fila->material_componente_id
-                    );
-                    if ($materialId > 0 && !isset($unidades[$materialId])) {
+        $anotar = function (mixed $ficha, string $tipo, int $objetivoId, array $tallas) use (&$unidades, $concretos): void {
+            foreach ($ficha->materiales as $fila) {
+                $reparto = $this->concretos->repartir(
+                    $concretos,
+                    $tipo,
+                    $objetivoId,
+                    (int) $fila->material_componente_id,
+                    $tallas
+                );
+
+                foreach (array_keys($reparto) as $materialId) {
+                    if (!isset($unidades[$materialId])) {
                         $unidades[$materialId] = $fila->unidad_medida ?: 'u';
                     }
                 }
+            }
+        };
+
+        foreach ($this->productos($op) as $producto) {
+            foreach ($producto->fichaTecnica as $ficha) {
+                $anotar(
+                    $ficha,
+                    OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
+                    (int) $producto->id,
+                    $porTalla[OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO][(int) $producto->id] ?? []
+                );
             }
         }
 
         foreach ($this->materialesObjetivo($op) as $materialObjetivo) {
             foreach ($materialObjetivo->fichaTecnica as $ficha) {
-                foreach ($ficha->materiales as $fila) {
-                    $materialId = $this->concretos->resolver(
-                        $concretos,
-                        OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
-                        (int) $materialObjetivo->id,
-                        (int) $fila->material_componente_id
-                    );
-                    if ($materialId > 0 && !isset($unidades[$materialId])) {
-                        $unidades[$materialId] = $fila->unidad_medida ?: 'u';
-                    }
-                }
+                $anotar(
+                    $ficha,
+                    OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
+                    (int) $materialObjetivo->id,
+                    $porTalla[OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL][(int) $materialObjetivo->id] ?? []
+                );
             }
         }
 
@@ -445,11 +457,12 @@ class CostoMaterialOpService
         $metodo = $this->metodo();
         $preciosCongelados = $op->costosMateriales()->get()->keyBy('material_id');
         $concretos = $this->concretos->mapaDeOrden($op);
+        $unidades = $this->concretos->unidadesPorTalla($op);
 
         $productos = $this->productos($op);
         $ids = $productos
             ->flatMap(fn (Producto $producto) => $this->idsMaterialesFicha($producto))
-            // Los concretos elegidos en la OP también llevan precio: son los que
+            // Los hijos de cada talla también llevan precio: son los que
             // realmente se pagan en el coste de esta orden.
             ->merge($this->concretos->idsDelMapa($concretos))
             ->unique()
@@ -458,26 +471,40 @@ class CostoMaterialOpService
         $materiales = $this->materialesConPrecios($ids);
 
         foreach ($productos as $producto) {
+            $porTalla = $unidades[OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO][(int) $producto->id] ?? [];
+
+            // Sin unidades no hay con qué ponderar: el coste unitario se calcula
+            // con el material que la OP resolvió para la línea.
+            if (empty($porTalla)) {
+                $porTalla = ['' => 1.0];
+            }
+
             $costeMateriales = 0.0;
             foreach ($producto->fichaTecnica as $ficha) {
                 foreach ($ficha->materiales as $fila) {
-                    $materialId = $this->concretos->resolver(
+                    $reparto = $this->concretos->repartir(
                         $concretos,
                         OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
                         (int) $producto->id,
-                        (int) $fila->material_componente_id
+                        (int) $fila->material_componente_id,
+                        $porTalla
                     );
-                    if ($materialId <= 0) {
-                        continue;
-                    }
 
-                    $congelado = $preciosCongelados->get($materialId);
-                    if ($congelado) {
-                        $precio = (float) $congelado->precio_unitario;
-                    } else {
-                        $material = $materiales->get($materialId);
-                        $precio = $material ? $this->precioUnitario($material, $metodo) : 0.0;
-                    }
+                    // Cada talla gasta su propio hijo, así que el precio de una
+                    // unidad es el de los hijos ponderado por sus unidades.
+                    $precio = MaterialConcretoOpService::precioPonderado(
+                        $reparto,
+                        function (int $materialId) use ($preciosCongelados, $materiales, $metodo): float {
+                            $congelado = $preciosCongelados->get($materialId);
+                            if ($congelado) {
+                                return (float) $congelado->precio_unitario;
+                            }
+
+                            $material = $materiales->get($materialId);
+
+                            return $material ? $this->precioUnitario($material, $metodo) : 0.0;
+                        }
+                    );
 
                     $costeMateriales += $precio * (float) $fila->consumo_estandar;
                 }

@@ -870,7 +870,8 @@ class OrdenProduccionController extends Controller {
         $productosOp = $esModoMaterial ? [] : array_map('intval', (array) $request->input('productos', []));
 
         // Ninguna línea genérica de la ficha puede entrar a producción sin su
-        // material concreto: se comprueba antes de crear la OP.
+        // material concreto, ni ninguno de los que se gastan sin su precio: se
+        // comprueba antes de crear la OP.
         $concretos = $this->concretosDesdeRequest($request, $productosOp, array_keys($materialesPivot), true);
 
         DB::beginTransaction();
@@ -1311,8 +1312,8 @@ class OrdenProduccionController extends Controller {
         }
 
         // Al editar se vuelve a exigir el material concreto de cada línea
-        // genérica: sin él, el kit, los compromisos y los costos no saben de qué
-        // color o talla se va a gastar la OP.
+        // genérica y su precio: sin ellos, el kit, los compromisos y los costos no
+        // saben de qué color o talla se va a gastar la OP ni a cuánto sale.
         if ($request->has('materiales_concretos')) {
             try {
                 $concretos = $this->concretosDesdeRequest($request, $productosOp, array_keys($materialesPivot), true);

@@ -10,18 +10,18 @@ use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Material concreto por línea base de la ficha, dentro de una OP.
+ * Material concreto por línea base y talla, dentro de una OP.
  *
- * La ficha declara la base de la familia (COM-CAP-055) porque allí solo importa
- * el consumo; el color o la talla que se van a gastar se deciden en la OP y
- * tienen que ser un hijo de esa misma familia (COM-CAP-055-01, COM-CAP-055-02,
- * …). Esta clase valida esa elección, la guarda y la resuelve para que el kit,
- * los compromisos, los faltantes, el descuento en taller y los costos trabajen
- * siempre con el material concreto.
+ * La ficha declara la base de la familia (COM-CAP-078) porque allí solo importa
+ * el consumo por par; el material que se gasta es el hijo de la talla que la
+ * orden pidió (COM-CAP-078-33 para la talla 33), así que no hay nada que elegir:
+ * la distribución por tallas de la OP decide. Esta clase resuelve ese vínculo,
+ * lo guarda y lo reparte para que el kit, los compromisos, los faltantes, el
+ * descuento en taller y los costos trabajen siempre con el hijo de cada talla.
  *
  * Una ficha también puede declarar un material huérfano (sin base arriba). Ese
- * no se pregunta aquí: no tiene de dónde elegir, así que la OP lo consume tal
- * como está y se le descuenta su propia existencia.
+ * no tiene hijos: la OP lo consume tal como está y se le descuenta su propia
+ * existencia.
  */
 class MaterialConcretoOpService
 {
@@ -29,6 +29,54 @@ class MaterialConcretoOpService
     public static function familiaDe(?Material $material): string
     {
         return $material === null ? '' : (string) Material::familiaDeCodigo($material->codigo_material);
+    }
+
+    /**
+     * Forma de comparar tallas: en minúscula y sin espacios, para que la talla de
+     * la distribución y la del material coincidan aunque se escribieran distinto.
+     */
+    public static function normalizarTalla(mixed $talla): string
+    {
+        return mb_strtolower(trim((string) $talla));
+    }
+
+    /**
+     * Talla de un material concreto: la que declara en su variante de talla y, si
+     * no tiene, el número final de su código (COM-CAP-078-33 es la talla 33).
+     */
+    public static function tallaDe(Material $material): string
+    {
+        $declarada = trim((string) $material->talla_tamano);
+
+        if ($declarada !== '') {
+            return self::normalizarTalla(explode(',', $declarada)[0]);
+        }
+
+        $tramos = explode('-', (string) Material::normalizarCodigo($material->codigo_material));
+        $ultimo = (string) end($tramos);
+
+        return count($tramos) >= 4 && ctype_digit($ultimo) ? self::normalizarTalla($ultimo) : '';
+    }
+
+    /**
+     * Hijo de la familia que corresponde a una talla. La talla 33 y la 033 son la
+     * misma; una talla sin número ("Única") solo coincide con otra igual.
+     *
+     * @param  Collection<int, Material>  $hijos
+     */
+    public static function hijoDeTalla(Collection $hijos, string $talla): ?Material
+    {
+        if ($talla === '') {
+            return null;
+        }
+
+        return $hijos->first(fn (Material $hijo): bool => self::mismaTalla(self::tallaDe($hijo), $talla));
+    }
+
+    private static function mismaTalla(string $una, string $otra): bool
+    {
+        return $una === $otra
+            || (ctype_digit($una) && ctype_digit($otra) && (int) $una === (int) $otra);
     }
 
     /**
@@ -43,7 +91,7 @@ class MaterialConcretoOpService
             ->where('generico', false)
             ->where('estado', 'Activo')
             ->orderBy('codigo_material')
-            ->get(['id', 'codigo_material', 'nombre_base', 'nombre_material', 'codigo_categoria', 'codigo_base', 'unidad_inventario', 'existencia_actual'])
+            ->get(['id', 'codigo_material', 'nombre_base', 'nombre_material', 'codigo_categoria', 'codigo_base', 'unidad_inventario', 'existencia_actual', 'talla_tamano'])
             ->groupBy(fn (Material $material): string => self::familiaDe($material));
     }
 
@@ -79,13 +127,14 @@ class MaterialConcretoOpService
     }
 
     /**
-     * Bases declaradas en la ficha del objetivo (producto o material procesado),
-     * en el orden en que los lee el kit de la OP. Un huérfano no sale: no tiene
-     * hijos de dónde elegir, así que la OP lo consume tal cual.
+     * Materiales declarados en la ficha del objetivo (producto o material
+     * procesado), en el orden en que los lee el kit de la OP. Las líneas
+     * genéricas se reparten entre los hijos de las tallas de la orden; un
+     * huérfano se consume tal como está.
      *
      * @return array<int, Material>
      */
-    public function genericosDeObjetivo(Producto|Material $objetivo): array
+    public function lineasDeObjetivo(Producto|Material $objetivo): array
     {
         $ficha = $objetivo->fichaTecnica?->first();
 
@@ -93,88 +142,115 @@ class MaterialConcretoOpService
             return [];
         }
 
-        $genericos = [];
+        $lineas = [];
         foreach ($ficha->materiales as $fila) {
             $material = $fila->material;
-            if (!$material || !$material->generico) {
+            if (!$material) {
                 continue;
             }
 
-            $genericos[(int) $fila->material_componente_id] = $material;
+            $lineas[(int) $fila->material_componente_id] = $material;
         }
 
-        return $genericos;
+        return $lineas;
     }
 
     /**
-     * Revisa las elecciones del formulario y devuelve el mapa resuelto
-     * [tipo de objetivo][objetivo][genérico] = concreto.
+     * Resuelve los materiales que la OP va a gastar y devuelve el mapa
+     * [tipo de objetivo][objetivo][genérico][talla] = concreto.
      *
-     * Con $exigir en false (borradores) solo se descarta lo que no corresponde
-     * a la familia; con $exigir en true cada línea genérica necesita su
-     * material concreto antes de registrar la OP.
+     * No hay nada que elegir: cada talla pedida gasta el hijo de esa talla, así
+     * que la orden necesita tantos hijos como tallas tenga. Con $exigir en true
+     * cada talla necesita el suyo y ninguno de los materiales que se van a gastar
+     * puede quedar sin precio, porque la OP se costearía en cero; con $exigir en
+     * false (borradores) se resuelve lo que se pueda sin reclamar nada.
      *
      * @param  list<int>  $productoIds
      * @param  list<int>  $materialObjetivoIds
-     * @param  array<int|string, array<int|string, mixed>>  $elecciones  [objetivo][genérico] = concreto
-     * @return array<string, array<int, array<int, int>>>
+     * @param  array<int, array<string, float>>  $unidadesPorTalla  [objetivo][talla] = unidades
+     * @return array<string, array<int, array<int, array<string, int>>>>
      */
-    public function validar(array $productoIds, array $materialObjetivoIds, array $elecciones, bool $exigir): array
+    public function validar(array $productoIds, array $materialObjetivoIds, array $unidadesPorTalla, bool $exigir): array
     {
         $concretosPorFamilia = $this->concretosPorFamilia();
         $mapa = [];
-        $faltantes = [];
+        $sinTallas = [];
         $familiasVacias = [];
-        $invalidos = [];
+        $faltantes = [];
+        // Materiales que la OP va a gastar de verdad: el hijo de cada talla en las
+        // líneas genéricas y el material de la propia ficha en las demás.
+        $gastados = [];
 
         foreach ($this->objetivos($productoIds, $materialObjetivoIds) as [$tipo, $objetivo]) {
-            $genericos = $this->genericosDeObjetivo($objetivo);
-            if (empty($genericos)) {
+            $lineas = $this->lineasDeObjetivo($objetivo);
+            if (empty($lineas)) {
                 continue;
             }
 
             $nombreObjetivo = $this->nombreObjetivo($objetivo);
-            $elegidosPorObjetivo = $this->normalizarElecciones($elecciones[$objetivo->id] ?? null);
+            $tallas = $this->tallasPedidas($unidadesPorTalla[$objetivo->id] ?? []);
 
-            foreach ($genericos as $genericoId => $generico) {
-                $familia = self::familiaDe($generico);
-                $concretos = $concretosPorFamilia->get($familia, collect());
-                $concretoId = (int) ($elegidosPorObjetivo[$genericoId] ?? 0);
+            foreach ($lineas as $lineaId => $linea) {
+                // Un huérfano no tiene familia: se gasta tal cual en todas las
+                // unidades, así que su propio precio es el que tiene que existir.
+                if (!$linea->generico) {
+                    $gastados[] = (int) $lineaId;
 
-                if ($concretoId <= 0) {
-                    if ($exigir && $concretos->isNotEmpty()) {
-                        $faltantes[] = $generico->codigo_material . ' de ' . $nombreObjetivo;
-                    } elseif ($exigir) {
-                        $familiasVacias[] = $familia;
+                    continue;
+                }
+
+                if (empty($tallas)) {
+                    $sinTallas[] = $nombreObjetivo;
+
+                    continue;
+                }
+
+                $familia = self::familiaDe($linea);
+                $hijos = $concretosPorFamilia->get($familia, collect());
+
+                if ($hijos->isEmpty()) {
+                    $familiasVacias[] = $familia . ' de ' . $nombreObjetivo;
+
+                    continue;
+                }
+
+                foreach ($tallas as $talla) {
+                    $hijo = self::hijoDeTalla($hijos, $talla);
+
+                    if (!$hijo) {
+                        $faltantes[] = $familia . ' talla ' . $talla . ' de ' . $nombreObjetivo;
+
+                        continue;
                     }
 
-                    continue;
+                    $mapa[$tipo][$objetivo->id][$lineaId][$talla] = (int) $hijo->id;
+                    $gastados[] = (int) $hijo->id;
                 }
-
-                $concreto = $concretos->firstWhere('id', $concretoId);
-                if (!$concreto) {
-                    $invalidos[] = 'el material elegido para ' . $generico->codigo_material . ' no es un material activo de la familia ' . $familia;
-
-                    continue;
-                }
-
-                $mapa[$tipo][$objetivo->id][$genericoId] = $concretoId;
             }
         }
 
-        if ($exigir && (!empty($faltantes) || !empty($familiasVacias) || !empty($invalidos))) {
+        $sinPrecio = $exigir ? $this->materialesSinPrecio($gastados) : [];
+
+        if ($exigir && (!empty($sinTallas) || !empty($familiasVacias) || !empty($faltantes) || !empty($sinPrecio))) {
             $mensajes = [];
 
-            if ($faltantes) {
-                $mensajes[] = 'Defina el material concreto (color o talla) de: ' . implode(', ', $faltantes) . '.';
+            if ($sinTallas) {
+                $mensajes[] = 'Sin tallas asignadas no se sabe qué material se gasta: '
+                    . implode(', ', array_unique($sinTallas)) . '.';
             }
             if ($familiasVacias) {
-                $mensajes[] = 'Estas familias no tienen ningún material concreto registrado: '
+                $mensajes[] = 'Estas familias no tienen ningún material hijo registrado: '
                     . implode(', ', array_unique($familiasVacias))
-                    . '. Cree el material con su color o talla antes de registrar la OP.';
+                    . '. Cree los hijos con sus tallas antes de registrar la OP.';
             }
-            if ($invalidos) {
-                $mensajes[] = 'Revisar: ' . implode('; ', $invalidos) . '.';
+            if ($faltantes) {
+                $mensajes[] = 'Cada talla pedida necesita su propio material hijo y falta el de: '
+                    . implode(', ', array_unique($faltantes)) . '.';
+            }
+            if ($sinPrecio) {
+                $mensajes[] = 'Estos materiales no tienen un precio registrado que la orden pueda costear: '
+                    . implode(', ', $sinPrecio)
+                    . '. Quedarían en cero, así que registre el precio del material antes de registrar la OP.';
             }
 
             throw ValidationException::withMessages([
@@ -186,9 +262,135 @@ class MaterialConcretoOpService
     }
 
     /**
-     * Reemplaza las elecciones guardadas de la OP.
+     * Tallas de la orden que sí gastan material, con la forma en que se comparan
+     * contra los hijos.
      *
-     * @param  array<string, array<int, array<int, int>>>  $mapa
+     * @param  array<string, float>  $unidades
+     * @return list<string>
+     */
+    private function tallasPedidas(array $unidades): array
+    {
+        $tallas = [];
+
+        foreach ($unidades as $talla => $cantidad) {
+            if ((float) $cantidad <= 0) {
+                continue;
+            }
+
+            $normalizada = self::normalizarTalla($talla);
+
+            foreach ($tallas as $yaAnotada) {
+                if (self::mismaTalla($yaAnotada, $normalizada)) {
+                    continue 2;
+                }
+            }
+
+            $tallas[] = $normalizada;
+        }
+
+        return $tallas;
+    }
+
+    /**
+     * Unidades de cada talla por objetivo de una OP guardada:
+     * [tipo][objetivo][talla] = unidades.
+     *
+     * Las unidades sin talla (las de un material procesado, las de una
+     * distribución sin producto o las de una OP anterior a la distribución)
+     * quedan bajo la talla vacía.
+     *
+     * @return array<string, array<int, array<string, float>>>
+     */
+    public function unidadesPorTalla(OrdenProduccion $op): array
+    {
+        $producto = OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO;
+        $material = OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL;
+        $distribuciones = $op->relationLoaded('distribucionesPorTallas')
+            ? $op->distribucionesPorTallas
+            : $op->distribucionesPorTallas()->get();
+
+        $unidades = [];
+        $sinObjetivo = [];
+
+        foreach ($distribuciones as $distribucion) {
+            $talla = self::normalizarTalla($distribucion->talla);
+            $cantidad = (float) ($distribucion->cantidad_planificada ?? 0);
+            $materialId = (int) ($distribucion->material_id ?? 0);
+
+            if ($materialId > 0) {
+                $unidades[$material][$materialId][$talla] = ($unidades[$material][$materialId][$talla] ?? 0) + $cantidad;
+
+                continue;
+            }
+
+            $productoId = (int) ($distribucion->producto_id ?? 0);
+
+            if ($productoId > 0) {
+                $unidades[$producto][$productoId][$talla] = ($unidades[$producto][$productoId][$talla] ?? 0) + $cantidad;
+            } else {
+                $sinObjetivo[$talla] = ($sinObjetivo[$talla] ?? 0) + $cantidad;
+            }
+        }
+
+        $destino = (int) ($op->producto_referencia_id ?? $op->productos->first()?->id ?? 0);
+
+        foreach ($sinObjetivo as $talla => $cantidad) {
+            if ($destino > 0) {
+                $unidades[$producto][$destino][$talla] = ($unidades[$producto][$destino][$talla] ?? 0) + $cantidad;
+            }
+        }
+
+        // La cantidad del pivote manda sobre la distribución para los materiales
+        // procesados, igual que en CostoMaterialOpService::cantidadesPorMaterial.
+        foreach ($op->materiales as $materialProcesado) {
+            $cantidad = (float) ($materialProcesado->pivot->cantidad ?? 0);
+
+            if ($cantidad > 0) {
+                $unidades[$material][(int) $materialProcesado->id] = ['' => $cantidad];
+            }
+        }
+
+        if (empty($unidades[$producto]) && empty($unidades[$material]) && $destino > 0) {
+            $unidades[$producto][$destino] = ['' => (float) $op->cantidad_planificada];
+        }
+
+        return $unidades;
+    }
+
+    /**
+     * Nombres de los materiales que la OP va a gastar sin precio usable: el que
+     * aporta el método vigente (parámetro costos_promedio) sale en cero, sea porque
+     * nunca se digitó uno o porque los registrados son todos 0. Es el mismo número
+     * con el que la pantalla muestra el costo, para que el bloqueo del botón y el
+     * rechazo del registro coincidan.
+     *
+     * @param  list<int>  $materialIds
+     * @return list<string>
+     */
+    private function materialesSinPrecio(array $materialIds): array
+    {
+        $ids = array_values(array_unique(array_filter($materialIds)));
+        if (empty($ids)) {
+            return [];
+        }
+
+        // CostoMaterialOpService depende de esta clase, así que se resuelve acá y
+        // no por el constructor: en el constructor habría circularidad.
+        $costos = app(CostoMaterialOpService::class);
+        $metodo = $costos->metodo();
+
+        return $costos->materialesConPrecios($ids)
+            ->filter(fn (Material $material): bool => $costos->precioUnitario($material, $metodo) <= 0)
+            ->map(fn (Material $material): string => $material->codigo_material
+                ?: ($material->nombre_mostrar ?: ('material #' . $material->id)))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Reemplaza los materiales concretos guardados de la OP.
+     *
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $mapa
      */
     public function guardar(int $ordenProduccionId, array $mapa): void
     {
@@ -201,16 +403,19 @@ class MaterialConcretoOpService
 
         foreach ($mapa as $tipo => $porObjetivo) {
             foreach ($porObjetivo as $objetivoId => $porGenerico) {
-                foreach ($porGenerico as $genericoId => $concretoId) {
-                    $filas[] = [
-                        'orden_produccion_id' => $ordenProduccionId,
-                        'objetivo_tipo' => $tipo,
-                        'objetivo_id' => (int) $objetivoId,
-                        'material_generico_id' => (int) $genericoId,
-                        'material_concreto_id' => (int) $concretoId,
-                        'created_at' => $ahora,
-                        'updated_at' => $ahora,
-                    ];
+                foreach ($porGenerico as $genericoId => $porTalla) {
+                    foreach ($porTalla as $talla => $concretoId) {
+                        $filas[] = [
+                            'orden_produccion_id' => $ordenProduccionId,
+                            'objetivo_tipo' => $tipo,
+                            'objetivo_id' => (int) $objetivoId,
+                            'material_generico_id' => (int) $genericoId,
+                            'talla' => (string) $talla,
+                            'material_concreto_id' => (int) $concretoId,
+                            'created_at' => $ahora,
+                            'updated_at' => $ahora,
+                        ];
+                    }
                 }
             }
         }
@@ -221,9 +426,9 @@ class MaterialConcretoOpService
     }
 
     /**
-     * Elecciones guardadas de la OP: [tipo][objetivo][genérico] = concreto.
+     * Concretos guardados de la OP: [tipo][objetivo][genérico][talla] = concreto.
      *
-     * @return array<string, array<int, array<int, int>>>
+     * @return array<string, array<int, array<int, array<string, int>>>>
      */
     public function mapaDeOrden(OrdenProduccion $op): array
     {
@@ -235,33 +440,92 @@ class MaterialConcretoOpService
 
         foreach ($filas as $fila) {
             $mapa[$fila->objetivo_tipo][(int) $fila->objetivo_id][(int) $fila->material_generico_id]
-                = (int) $fila->material_concreto_id;
+                [self::normalizarTalla($fila->talla)] = (int) $fila->material_concreto_id;
         }
 
         return $mapa;
     }
 
     /**
-     * Material que realmente se consume por una línea de ficha: el concreto
-     * elegido en la OP o, si la línea no es genérica o la OP no la resolvió
-     * (OPs antiguas), el material declarado en la ficha.
+     * Reparte las unidades de un objetivo entre los materiales que realmente se
+     * gastan por una línea de su ficha: [material_id => unidades del objetivo].
+     *
+     * Una línea genérica gasta el hijo de cada talla, así que sus unidades se
+     * reparten tal como las pidió la orden. Un huérfano —o una línea que la OP
+     * aún no resolvió— se gasta tal cual en todas.
+     *
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $mapa
+     * @param  array<string, float>  $unidades  [talla] = unidades del objetivo
+     * @return array<int, float>
      */
-    public function resolver(array $mapa, string $tipo, int $objetivoId, int $materialDeFicha): int
+    public function repartir(array $mapa, string $tipo, int $objetivoId, int $materialDeFicha, array $unidades): array
     {
-        return (int) ($mapa[$tipo][$objetivoId][$materialDeFicha] ?? $materialDeFicha);
+        $total = array_sum($unidades);
+
+        if ($total <= 0) {
+            return [];
+        }
+
+        $porTalla = $mapa[$tipo][$objetivoId][$materialDeFicha] ?? null;
+
+        if ($porTalla === null) {
+            return [$materialDeFicha => $total];
+        }
+
+        // Las OPs guardadas antes de la derivación por talla tienen un único
+        // concreto bajo la talla vacía: sigue siendo el que se gasta en todas.
+        $heredado = (int) ($porTalla[''] ?? 0);
+        $reparto = [];
+
+        foreach ($unidades as $talla => $cantidad) {
+            $materialId = (int) ($porTalla[self::normalizarTalla($talla)] ?? 0)
+                ?: ($heredado ?: $materialDeFicha);
+
+            $reparto[$materialId] = ($reparto[$materialId] ?? 0) + (float) $cantidad;
+        }
+
+        return $reparto;
+    }
+
+    /**
+     * Precio de una unidad del objetivo por una línea de ficha cuya talla gasta
+     * un hijo distinto: el promedio de los hijos ponderado por las unidades de
+     * cada talla. Es lo que necesitan el coste de producción del producto y la
+     * recepción, que trabajan por unidad y no por talla.
+     *
+     * @param  array<int, float>  $reparto  material_id => unidades (sale de repartir)
+     * @param  callable(int): float  $precioDe
+     */
+    public static function precioPonderado(array $reparto, callable $precioDe): float
+    {
+        $unidades = array_sum($reparto);
+
+        if ($unidades <= 0) {
+            return 0.0;
+        }
+
+        $suma = 0.0;
+
+        foreach ($reparto as $materialId => $cantidad) {
+            $suma += (float) $precioDe((int) $materialId) * (float) $cantidad;
+        }
+
+        return $suma / $unidades;
     }
 
     /**
      * Ids de los concretos mencionados por el mapa, sin cargar los materiales.
      *
-     * @param  array<string, array<int, array<int, int>>>  $mapa
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $mapa
      * @return list<int>
      */
     public function idsDelMapa(array $mapa): array
     {
         return collect($mapa)
             ->flatMap(fn (array $porObjetivo) => collect($porObjetivo)->flatMap(
-                fn (array $porGenerico) => array_values($porGenerico)
+                fn (array $porGenerico) => collect($porGenerico)->flatMap(
+                    fn (array $porTalla) => array_values($porTalla)
+                )
             ))
             ->unique()
             ->values()
@@ -272,7 +536,7 @@ class MaterialConcretoOpService
      * Materiales concretos mencionados por el mapa, cargados una sola vez para
      * poder leer su nombre, unidad y existencia al armar el kit de la OP.
      *
-     * @param  array<string, array<int, array<int, int>>>  $mapa
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $mapa
      * @return Collection<int, Material>
      */
     public function materialesDelMapa(array $mapa): Collection
@@ -288,27 +552,6 @@ class MaterialConcretoOpService
             ->whereIn('id', $ids)
             ->get()
             ->keyBy('id');
-    }
-
-    /**
-     * Material del que se toman nombre, unidad y existencia para una línea de
-     * ficha: el concreto elegido en la OP, o el de la ficha si la línea no es
-     * genérica o el concreto ya no existe.
-     *
-     * @param  Collection<int, Material>  $concretos
-     */
-    public function materialResuelto(
-        array $mapa,
-        Collection $concretos,
-        string $tipo,
-        int $objetivoId,
-        Material $deFicha
-    ): Material {
-        $id = $this->resolver($mapa, $tipo, $objetivoId, (int) $deFicha->id);
-
-        return $id === (int) $deFicha->id
-            ? $deFicha
-            : ($concretos->get($id) ?? $deFicha);
     }
 
     /**
@@ -339,20 +582,5 @@ class MaterialConcretoOpService
         }
 
         return $objetivo->Titulo_Shopify ?: ($objetivo->Codigo_interno ?: ('Producto #' . $objetivo->id));
-    }
-
-    /**
-     * @return array<int, int>
-     */
-    private function normalizarElecciones(mixed $elecciones): array
-    {
-        if (!is_array($elecciones)) {
-            return [];
-        }
-
-        return collect($elecciones)
-            ->filter(fn ($valor) => is_numeric($valor) && (int) $valor > 0)
-            ->mapWithKeys(fn ($valor, $clave) => [(int) $clave => (int) $valor])
-            ->all();
     }
 }

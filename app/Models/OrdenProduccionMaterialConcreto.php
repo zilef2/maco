@@ -7,12 +7,13 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * Material concreto elegido en una OP para una línea genérica de la ficha.
+ * Material concreto que una OP gasta por una línea genérica de la ficha y una talla.
  *
- * La ficha declara el genérico de la familia (COM-CAP-0) porque allí solo se
- * define el consumo por par; el color o la talla se deciden al registrar la OP
- * y es ese material (COM-CAP-37) el que recibe el descuento, la reserva y el
- * costo.
+ * La ficha declara el genérico de la familia (COM-CAP-078) porque allí solo se
+ * define el consumo por par; el material que se gasta es el hijo de esa talla
+ * (COM-CAP-078-33 para la talla 33), así que hay una fila por talla pedida en la
+ * orden. La talla vacía es la de las OPs anteriores a la derivación por talla,
+ * que guardaban un único concreto para toda la línea.
  */
 class OrdenProduccionMaterialConcreto extends Model
 {
@@ -28,6 +29,7 @@ class OrdenProduccionMaterialConcreto extends Model
         'objetivo_tipo',
         'objetivo_id',
         'material_generico_id',
+        'talla',
         'material_concreto_id',
     ];
 

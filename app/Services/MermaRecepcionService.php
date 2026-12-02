@@ -27,6 +27,7 @@ class MermaRecepcionService
     {
         $unitariosProductos = $this->costosRecepcion->unitarios($op);
         $unitariosMateriales = $this->costosRecepcion->unitariosMateriales($op);
+        $unitariosProcesos = $this->costosRecepcion->unitariosProceso($op);
 
         $perdidos = 0;
         $vigentes = [];
@@ -38,9 +39,17 @@ class MermaRecepcionService
             }
 
             $materialId = $recepcion->material_referencia_id ? (int) $recepcion->material_referencia_id : null;
-            $unitario = $materialId
+            $productoId = (int) $recepcion->producto_referencia_id;
+            // El par perdido ya consumió el material y pasó por el proceso: su
+            // costo es la suma de ambos, y la merma guarda el desglose.
+            $unitarioMaterial = $materialId
                 ? ($unitariosMateriales[$materialId] ?? 0.0)
-                : ($unitariosProductos[(int) $recepcion->producto_referencia_id] ?? 0.0);
+                : ($unitariosProductos[$productoId] ?? 0.0);
+            $unitarioProceso = $materialId ? 0.0 : ($unitariosProcesos[$productoId] ?? 0.0);
+            $unitario = $unitarioMaterial + $unitarioProceso;
+
+            $perdidaMaterial = round($cantidad * $unitarioMaterial, 2);
+            $perdidaProceso = round($cantidad * $unitarioProceso, 2);
 
             Merma::updateOrCreate(
                 ['recepcion_calidad_id' => $recepcion->id],
@@ -52,7 +61,9 @@ class MermaRecepcionService
                     'cantidad'                => $cantidad,
                     'fecha_registro'          => $recepcion->fecha_recepcion ?: now(),
                     'costo_unitario'          => $unitario,
-                    'costo_total_perdida'     => round($cantidad * $unitario, 2),
+                    'costo_material_perdida'  => $perdidaMaterial,
+                    'costo_proceso_perdida'   => $perdidaProceso,
+                    'costo_total_perdida'     => round($perdidaMaterial + $perdidaProceso, 2),
                     'responsable_id'          => $responsableId,
                     'observaciones'           => $recepcion->observaciones,
                 ]

@@ -35,6 +35,7 @@ class CostoRecepcionOpService
     {
         $precios = $this->preciosPorMaterial($op);
         $concretos = $this->concretos->mapaDeOrden($op);
+        $unidades = $this->concretos->unidadesPorTalla($op);
 
         $unitarios = [];
         foreach ($this->costosMateriales->productos($op) as $producto) {
@@ -44,7 +45,8 @@ class CostoRecepcionOpService
                 $precios,
                 $concretos,
                 OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
-                (int) $producto->id
+                (int) $producto->id,
+                $unidades[OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO][(int) $producto->id] ?? []
             );
         }
 
@@ -61,6 +63,7 @@ class CostoRecepcionOpService
     {
         $precios = $this->preciosPorMaterial($op);
         $concretos = $this->concretos->mapaDeOrden($op);
+        $unidades = $this->concretos->unidadesPorTalla($op);
 
         $unitarios = [];
         foreach ($this->costosMateriales->materialesObjetivo($op) as $material) {
@@ -69,7 +72,8 @@ class CostoRecepcionOpService
                 $precios,
                 $concretos,
                 OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
-                (int) $material->id
+                (int) $material->id,
+                $unidades[OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL][(int) $material->id] ?? []
             );
         }
 
@@ -77,29 +81,81 @@ class CostoRecepcionOpService
     }
 
     /**
+     * Costo de proceso de una unidad de cada producto de la OP: la suma de
+     * coste_proceso de sus procesos. Un par perdido ya pasó por el proceso, así
+     * que su pérdida incluye esa fracción. Los materiales procesados no suman
+     * proceso.
+     *
+     * @return array<int, float> producto_id => costo de proceso unitario
+     */
+    public function unitariosProceso(OrdenProduccion $op): array
+    {
+        $unitarios = [];
+        foreach ($this->costosMateriales->productos($op) as $producto) {
+            $unitarios[(int) $producto->id] = round(
+                (float) $producto->procesos->sum(fn ($proceso) => (float) $proceso->pivot->coste_proceso),
+                2
+            );
+        }
+
+        // OPs anteriores a derivar el proceso de los procesos del producto: el
+        // monto digitado a mano se reparte entre las unidades planificadas.
+        $guardado = (float) ($op->costo_proceso ?? 0);
+        if ($guardado > 0 && array_sum($unitarios) <= 0) {
+            $cantidades = $this->costosMateriales->cantidadesPorProducto($op);
+            $unidades = array_sum($cantidades);
+            if ($unidades > 0) {
+                $porUnidad = round($guardado / $unidades, 2);
+                foreach (array_keys($unitarios) as $productoId) {
+                    if ((float) ($cantidades[$productoId] ?? 0) > 0) {
+                        $unitarios[$productoId] = $porUnidad;
+                    }
+                }
+            }
+        }
+
+        return $unitarios;
+    }
+
+    /**
+     * Costo de materiales de una unidad del objetivo. Como cada talla gasta su
+     * propio hijo, el precio de la línea es el de los hijos ponderado por las
+     * unidades que la OP pidió de cada talla.
+     *
      * @param  array<int, float>  $precios  Precio guardado en la OP por material.
-     * @param  array<string, array<int, array<int, int>>>  $concretos
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $concretos
+     * @param  array<string, float>  $porTalla
      */
     private function costoUnitarioFicha(
         mixed $ficha,
         array $precios,
         array $concretos,
         string $tipo,
-        int $objetivoId
+        int $objetivoId,
+        array $porTalla
     ): float {
+        if (empty($porTalla)) {
+            $porTalla = ['' => 1.0];
+        }
+
         $costo = 0.0;
 
         foreach ($ficha?->materiales ?? collect() as $fila) {
-            // El precio congelado de la OP está en el material concreto elegido.
-            $materialId = $this->concretos->resolver(
+            $reparto = $this->concretos->repartir(
                 $concretos,
                 $tipo,
                 $objetivoId,
-                (int) $fila->material_componente_id
+                (int) $fila->material_componente_id,
+                $porTalla
             );
-            if ($materialId > 0) {
-                $costo += (float) $fila->consumo_estandar * ($precios[$materialId] ?? 0.0);
-            }
+
+            // El precio congelado de la OP está en el hijo de cada talla.
+            $precio = MaterialConcretoOpService::precioPonderado(
+                $reparto,
+                fn (int $materialId): float => (float) ($precios[$materialId] ?? 0.0)
+            );
+
+            $costo += (float) $fila->consumo_estandar * $precio;
         }
 
         return round($costo, 2);

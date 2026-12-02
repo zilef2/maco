@@ -43,4 +43,34 @@ class Tercero extends Model
         'celular1',
         'celular2',
     ];
+
+    /**
+     * Lista de categorías del tercero escrita como un solo texto: un proveedor
+     * puede servir cuero y telas a la vez. El archivo las trae separadas por
+     * coma (o punto y coma); se guardan sin espacios sobrantes, sin vacíos y sin
+     * repetidas, en el orden en que llegaron.
+     */
+    public static function normalizarListaCategorias(?string $texto): ?string
+    {
+        $partes = preg_split('/[,;]+/', (string) $texto) ?: [];
+        $limpias = [];
+        $vistas = [];
+
+        foreach ($partes as $parte) {
+            $categoria = trim(strip_tags($parte));
+            if ($categoria === '') {
+                continue;
+            }
+
+            $clave = mb_strtolower($categoria);
+            if (isset($vistas[$clave])) {
+                continue;
+            }
+
+            $vistas[$clave] = true;
+            $limpias[] = $categoria;
+        }
+
+        return empty($limpias) ? null : implode(', ', $limpias);
+    }
 }

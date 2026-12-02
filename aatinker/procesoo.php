@@ -2,8 +2,6 @@
 
 use App\Models\Procesoop;
 
-pa tinker aatinker\procesoo.php
-
 $procesos = [
     'Artesanias',
     'Bordado a mano',

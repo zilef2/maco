@@ -11,6 +11,7 @@ import EditorMateriales from '@/pages/FichaTecnicaMateriales/EditorMateriales.vu
 import EditorProcesos from '@/pages/Producto/EditorProcesos.vue';
 import FotosProducto from '@/pages/Producto/FotosProducto.vue';
 import {
+    CalculatorIcon,
     CheckCircleIcon,
     ClipboardDocumentListIcon,
     Cog6ToothIcon,
@@ -21,7 +22,7 @@ import {
     PhotoIcon,
 } from '@heroicons/vue/24/solid';
 import { useForm } from '@inertiajs/vue3';
-import { computed, watch, watchEffect } from 'vue';
+import { computed, ref, watch, watchEffect } from 'vue';
 import vSelect from 'vue-select';
 import 'vue-select/dist/vue-select.css';
 
@@ -152,6 +153,55 @@ const costeCon = (campo: 'costo_unitario' | 'costo_unitario_promedio'): number =
 
 const costeUltimo = computed(() => costeCon('costo_unitario'));
 const costePromedio = computed(() => costeCon('costo_unitario_promedio'));
+
+// Desglose del coste: cada material (consumo × precio con los dos métodos) y
+// cada proceso, para poder explicar por qué el promedio y el último precio
+// difieren. Se arma con las mismas filas y precios que costeCon().
+const desgloseCostos = computed(() => {
+    const filas = (form.materiales ?? []).map((fila: any) => {
+        const opcion = materialesOpciones.value.find(
+            (o: any) => String(o.id) === String(fila.material_componente_id),
+        );
+        const consumo = dineroANumero(fila.consumo_estandar);
+        const precioPromedio = precioMaterial(fila, 'costo_unitario_promedio');
+        const precioUltimo = precioMaterial(fila, 'costo_unitario');
+
+        return {
+            nombre: opcion?.name ?? `Material #${fila.material_componente_id}`,
+            sinLista: !opcion,
+            consumo,
+            precioPromedio,
+            subtotalPromedio: consumo * precioPromedio,
+            precioUltimo,
+            subtotalUltimo: consumo * precioUltimo,
+            preciosRegistrados: opcion?.precios_registrados ?? null,
+        };
+    });
+
+    const procesos = (form.procesos ?? []).map((fila: any) => ({
+        nombre: fila.nombre || 'Proceso',
+        coste: dineroANumero(fila.coste_proceso),
+    }));
+
+    const totalMaterialesPromedio = filas.reduce((suma, f) => suma + f.subtotalPromedio, 0);
+    const totalMaterialesUltimo = filas.reduce((suma, f) => suma + f.subtotalUltimo, 0);
+    const totalProcesos = procesos.reduce((suma, p) => suma + p.coste, 0);
+    const totalPromedio = totalMaterialesPromedio + totalProcesos;
+    const totalUltimo = totalMaterialesUltimo + totalProcesos;
+
+    return {
+        filas,
+        procesos,
+        totalMaterialesPromedio,
+        totalMaterialesUltimo,
+        totalProcesos,
+        totalPromedio,
+        totalUltimo,
+        diferencia: Math.abs(totalPromedio - totalUltimo),
+    };
+});
+
+const desgloseAbierto = ref(false);
 
 // 2 = último precio digitado del material; 1 = promedio de sus cambios de precio.
 const usaUltimoPrecio = computed(() => Number(props.metodoCostos) === 2);
@@ -806,6 +856,17 @@ watchEffect(() => {
                                 </p>
                             </div>
 
+                            <div class="md:col-span-full">
+                                <button
+                                    type="button"
+                                    @click="desgloseAbierto = true"
+                                    class="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/60 px-4 py-2.5 text-sm font-medium text-indigo-700 transition-colors hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-300 dark:hover:bg-indigo-900/30"
+                                >
+                                    <CalculatorIcon class="h-4 w-4" />
+                                    Desglosar el coste (promedio y último precio)
+                                </button>
+                            </div>
+
                             <div>
                                 <InputLabel for="precio_venta_producto" :value="lang().t('app.label.precio_venta_producto') || 'Precio preventa'" />
                                 <div
@@ -936,6 +997,144 @@ watchEffect(() => {
                     </PrimaryButton>
                 </div>
             </form>
+        </Modal>
+
+        <!-- Desglose del coste de producción -->
+        <Modal :show="desgloseAbierto" @close="desgloseAbierto = false" maxWidth="xl5" closeable>
+            <div class="max-h-[85vh] overflow-y-auto p-6">
+                <div class="mb-4 flex items-start justify-between gap-4">
+                    <div>
+                        <h3 class="flex items-center gap-2 text-base font-semibold text-gray-900 dark:text-gray-100">
+                            <CalculatorIcon class="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+                            Cómo se calcula el coste de producción
+                        </h3>
+                        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                            Coste por unidad = suma de (consumo × precio del material) + coste de los procesos.
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        @click="desgloseAbierto = false"
+                        class="rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800"
+                        aria-label="Cerrar"
+                    >
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" class="h-5 w-5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Cómo se obtiene cada precio -->
+                <div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div class="rounded-xl border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-800 dark:bg-sky-900/20">
+                        <p class="text-xs font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">Promedio</p>
+                        <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                            Promedio aritmético de <b>todos</b> los precios registrados del material. Si un material tuvo
+                            un precio viejo muy alto y luego bajó, el promedio queda cargado hacia arriba.
+                        </p>
+                    </div>
+                    <div class="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 dark:border-emerald-800 dark:bg-emerald-900/20">
+                        <p class="text-xs font-semibold tracking-wide text-emerald-800 uppercase dark:text-emerald-300">Último precio</p>
+                        <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                            Solo el precio de la <b>compra más reciente</b> del material. Refleja lo que cuesta reponerlo hoy.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-700">
+                    <table class="w-full min-w-[720px] text-sm">
+                        <thead>
+                            <tr class="border-b border-gray-200 bg-gray-50 text-[11px] font-semibold tracking-wider text-gray-500 uppercase dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-400">
+                                <th class="px-3 py-2.5 text-left font-semibold">Material</th>
+                                <th class="px-3 py-2.5 text-right font-semibold">Consumo</th>
+                                <th class="px-3 py-2.5 text-right font-semibold">Precio prom.</th>
+                                <th class="px-3 py-2.5 text-right font-semibold">Subtotal prom.</th>
+                                <th class="px-3 py-2.5 text-right font-semibold">Precio último</th>
+                                <th class="px-3 py-2.5 text-right font-semibold">Subtotal último</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
+                            <tr
+                                v-for="(fila, i) in desgloseCostos.filas"
+                                :key="i"
+                                :class="fila.precioPromedio !== fila.precioUltimo ? 'bg-amber-50/70 dark:bg-amber-900/10' : ''"
+                            >
+                                <td class="px-3 py-2 text-gray-800 dark:text-gray-200">
+                                    {{ fila.nombre }}
+                                    <span v-if="fila.sinLista" class="ml-1 text-[10px] text-amber-600 dark:text-amber-400">(fuera de lista: usa costo teórico)</span>
+                                    <span
+                                        v-if="fila.preciosRegistrados !== null && fila.preciosRegistrados > 1"
+                                        class="ml-1 rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium text-gray-600 dark:bg-gray-700 dark:text-gray-300"
+                                        :title="`${fila.preciosRegistrados} precios registrados`"
+                                    >
+                                        {{ fila.preciosRegistrados }} precios
+                                    </span>
+                                </td>
+                                <td class="px-3 py-2 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ fila.consumo }}</td>
+                                <td class="px-3 py-2 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ formatdinero(fila.precioPromedio) }}</td>
+                                <td class="px-3 py-2 text-right tabular-nums font-medium text-sky-700 dark:text-sky-300">{{ formatdinero(fila.subtotalPromedio) }}</td>
+                                <td class="px-3 py-2 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ formatdinero(fila.precioUltimo) }}</td>
+                                <td class="px-3 py-2 text-right tabular-nums font-medium text-emerald-700 dark:text-emerald-300">{{ formatdinero(fila.subtotalUltimo) }}</td>
+                            </tr>
+                            <tr v-if="!desgloseCostos.filas.length">
+                                <td colspan="6" class="px-3 py-3 text-center text-xs text-gray-400 dark:text-gray-500">
+                                    La ficha no tiene materiales.
+                                </td>
+                            </tr>
+                        </tbody>
+                        <tfoot>
+                            <tr class="border-t border-gray-200 bg-gray-50/70 text-sm font-semibold dark:border-gray-700 dark:bg-gray-900/40">
+                                <td class="px-3 py-2 text-left text-gray-700 dark:text-gray-300" colspan="3">Subtotal materiales</td>
+                                <td class="px-3 py-2 text-right tabular-nums text-sky-700 dark:text-sky-300">{{ formatdinero(desgloseCostos.totalMaterialesPromedio) }}</td>
+                                <td></td>
+                                <td class="px-3 py-2 text-right tabular-nums text-emerald-700 dark:text-emerald-300">{{ formatdinero(desgloseCostos.totalMaterialesUltimo) }}</td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+
+                <!-- Procesos -->
+                <div class="mt-3 rounded-xl border border-gray-200 dark:border-gray-700">
+                    <table class="w-full text-sm">
+                        <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
+                            <tr v-for="(proceso, i) in desgloseCostos.procesos" :key="`proc-${i}`">
+                                <td class="px-3 py-2 text-gray-800 dark:text-gray-200">Proceso · {{ proceso.nombre }}</td>
+                                <td class="w-40 px-3 py-2 text-right tabular-nums font-medium text-gray-700 dark:text-gray-300">{{ formatdinero(proceso.coste) }}</td>
+                            </tr>
+                            <tr v-if="!desgloseCostos.procesos.length">
+                                <td class="px-3 py-3 text-center text-xs text-gray-400 dark:text-gray-500">Sin procesos.</td>
+                            </tr>
+                            <tr class="border-t border-gray-200 bg-gray-50/70 font-semibold dark:border-gray-700 dark:bg-gray-900/40">
+                                <td class="px-3 py-2 text-left text-gray-700 dark:text-gray-300">Subtotal procesos</td>
+                                <td class="px-3 py-2 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ formatdinero(desgloseCostos.totalProcesos) }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Totales -->
+                <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div class="flex items-center justify-between rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 dark:border-sky-800 dark:bg-sky-900/20">
+                        <div>
+                            <p class="text-xs font-semibold tracking-wide text-sky-800 uppercase dark:text-sky-300">Total promedio</p>
+                            <p class="text-[11px] text-gray-500 dark:text-gray-400">Materiales al promedio + procesos</p>
+                        </div>
+                        <span class="text-lg font-bold tabular-nums text-sky-800 dark:text-sky-200">{{ formatdinero(desgloseCostos.totalPromedio) }}</span>
+                    </div>
+                    <div class="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 dark:border-emerald-800 dark:bg-emerald-900/20">
+                        <div>
+                            <p class="text-xs font-semibold tracking-wide text-emerald-800 uppercase dark:text-emerald-300">Total último precio</p>
+                            <p class="text-[11px] text-gray-500 dark:text-gray-400">Materiales al último precio + procesos</p>
+                        </div>
+                        <span class="text-lg font-bold tabular-nums text-emerald-800 dark:text-emerald-200">{{ formatdinero(desgloseCostos.totalUltimo) }}</span>
+                    </div>
+                </div>
+
+                <p v-if="desgloseCostos.totalPromedio !== desgloseCostos.totalUltimo" class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
+                    Las filas resaltadas tienen precios distintos según el método. La diferencia entre ambos totales
+                    ({{ formatdinero(desgloseCostos.diferencia) }}) viene de esos materiales.
+                </p>
+            </div>
         </Modal>
     </section>
 </template>

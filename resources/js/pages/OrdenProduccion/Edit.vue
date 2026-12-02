@@ -191,6 +191,31 @@ const faltanConcretos = computed(() =>
     ),
 );
 
+// Ningún material que la orden va a gastar puede quedarse sin precio: la OP se
+// costearía en cero y el servidor rechaza el guardado. Con la elección pendiente
+// no se juzga la línea, porque el precio del genérico no existe a propósito.
+const materialesSinPrecio = computed(() => {
+    const nombres = new Map<number, string>();
+
+    const revisarFicha = (objetivoId: number, ficha: any[]) => {
+        (ficha || []).forEach((linea: any) => {
+            if (linea.generico && !concretos.concretoDe(objetivoId, linea)) return;
+
+            const material: any = concretos.materialDeLinea(objetivoId, linea);
+            if (precioMaterial(material) > 0) return;
+
+            nombres.set(Number(material.material_id), material.nombre || linea.nombre);
+        });
+    };
+
+    productosSel.forEach((p) => revisarFicha(p.id, productoDe(p.id)?.ficha_materiales));
+    materialesSel.forEach((m) => revisarFicha(m.id, materialDe(m.id)?.ficha_materiales));
+
+    return Array.from(nombres.entries())
+        .filter(([materialId]) => materialId > 0)
+        .map(([materialId, nombre]) => nombre || `material #${materialId}`);
+});
+
 const consumoPropioDelMaterial = (m: any): any => {
     const propioId = Number(op.value.id) || null;
     if (!propioId) return null;
@@ -1006,7 +1031,7 @@ watch([() => props.show, () => op.value.id], cargarOp, { immediate: true, flush:
                         La ficha declara las bases de familia (COM-CAP-055); aquí está el material con el color o
                         la talla que esta OP va a gastar, que es un hijo de ella (COM-CAP-055-34). Los materiales sin
                         base arriba se consumen tal como están, sin elección. El inventario, el faltante y
-                        el costo se calculan con él.
+                        el costo se calculan con él, que debe tener su precio registrado.
                     </p>
 
                     <div class="mt-3 space-y-4">
@@ -1051,6 +1076,13 @@ watch([() => props.show, () => op.value.id], cargarOp, { immediate: true, flush:
 
                     <p v-if="faltanConcretos && !planBloqueado" class="mt-2 text-xs font-medium text-amber-700 dark:text-amber-400">
                         Faltan materiales concretos por elegir; sin ellos la orden no se puede guardar.
+                    </p>
+                    <p
+                        v-if="materialesSinPrecio.length && !planBloqueado"
+                        class="mt-2 text-xs font-medium text-rose-700 dark:text-rose-400"
+                    >
+                        Sin precio registrado: {{ materialesSinPrecio.join(' · ') }}. La orden se costearía en cero, así que
+                        hay que registrar el precio del material antes de guardarla.
                     </p>
                     <InputError class="mt-2" :message="form.errors.materiales_concretos" />
                 </div>

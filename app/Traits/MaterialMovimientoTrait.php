@@ -4,6 +4,7 @@ namespace App\Traits;
 
 use App\Models\Material;
 use App\Models\MaterialMovimiento;
+use App\Models\MaterialPrice;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
@@ -108,9 +109,67 @@ trait MaterialMovimientoTrait
         $perPage = (int) $request->input('perPage', 15);
         $historico = $this->obtenerHistoricoExistenciasMaterial($material, $perPage);
 
+        $precios = $this->preciosDelMaterial($id);
+        $movimientos = $historico instanceof LengthAwarePaginator
+            ? $historico->getCollection()
+            : $historico;
+        $this->anotarCostoEnMovimientos($movimientos, $precios);
+
         return response()->json([
             'material' => $material,
             'movimientos' => $historico,
+            // La serie cronológica que pinta la gráfica mini del modal.
+            'precios' => $precios->map(fn (MaterialPrice $precio): array => [
+                'fecha' => substr((string) $precio->fecha, 0, 10),
+                'precio' => (float) $precio->precio,
+            ])->all(),
         ]);
+    }
+
+    /**
+     * Los precios del material en orden cronológico: salen uno por compra registrada
+     * y son, a la vez, la serie de la gráfica y de dónde se toma el costo de cada
+     * movimiento.
+     *
+     * @return Collection<int, MaterialPrice>
+     */
+    private function preciosDelMaterial(int $materialId): Collection
+    {
+        return MaterialPrice::query()
+            ->where('material_id', $materialId)
+            ->orderBy('fecha')
+            ->orderBy('id')
+            ->get(['id', 'fecha', 'precio']);
+    }
+
+    /**
+     * Cuánto valía el material el día de cada movimiento: el último precio con fecha
+     * igual o anterior a la del movimiento. La tabla de movimientos no guarda costo —
+     * el precio vive en material_prices —, así que se resuelve al leer, y un movimiento
+     * más viejo que el primer precio registrado se queda sin costo.
+     *
+     * @param  Collection<int, MaterialMovimiento>  $movimientos
+     * @param  Collection<int, MaterialPrice>  $precios
+     */
+    private function anotarCostoEnMovimientos(Collection $movimientos, Collection $precios): void
+    {
+        foreach ($movimientos as $movimiento) {
+            $dia = $movimiento->created_at ? $movimiento->created_at->format('Y-m-d') : null;
+            $costo = null;
+            $fechaCosto = null;
+
+            if ($dia !== null) {
+                foreach ($precios as $precio) {
+                    if (substr((string) $precio->fecha, 0, 10) > $dia) {
+                        break;
+                    }
+                    $costo = (float) $precio->precio;
+                    $fechaCosto = substr((string) $precio->fecha, 0, 10);
+                }
+            }
+
+            $movimiento->costo = $costo;
+            $movimiento->costo_desde = $fechaCosto;
+        }
     }
 }

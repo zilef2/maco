@@ -141,6 +141,31 @@ const faltanConcretos = computed(() =>
     ),
 );
 
+// Ningún material que la orden va a gastar puede quedarse sin precio: la OP se
+// registraría costeada en cero. Mientras falta la elección no se juzga la línea,
+// porque el precio del genérico no existe a propósito (lo avisa faltanConcretos).
+const materialesSinPrecio = computed(() => {
+    const nombres = new Map<number, string>();
+
+    const revisarFicha = (objetivoId: number, ficha: any[]) => {
+        (ficha || []).forEach((linea: any) => {
+            if (linea.generico && !concretos.concretoDe(objetivoId, linea)) return;
+
+            const material: any = concretos.materialDeLinea(objetivoId, linea);
+            if (precioMaterial(material) > 0) return;
+
+            nombres.set(Number(material.material_id), material.nombre || linea.nombre);
+        });
+    };
+
+    productosSel.forEach((p) => revisarFicha(p.id, productoDe(p.id)?.ficha_materiales));
+    materialesSel.forEach((m) => revisarFicha(m.id, materialDe(m.id)?.ficha_materiales));
+
+    return Array.from(nombres.entries())
+        .filter(([materialId]) => materialId > 0)
+        .map(([materialId, nombre]) => nombre || `material #${materialId}`);
+});
+
 const totalMateriales = computed(() =>
     materialesSel.reduce((total, m) => total + (Number(m.cantidad) || 0), 0),
 );
@@ -296,12 +321,16 @@ const hayFaltantes = computed(() => resumenMateriales.value.some((m) => m.necesi
 const sinExistenciaParaLista = computed(() => resumenMateriales.value.filter((m) => m.necesita - m.fisico > 0.00005));
 
 const puedePasarALista = computed(
-    () => !sinObjetivos.value && !faltanConcretos.value && sinExistenciaParaLista.value.length === 0,
+    () =>
+        !sinObjetivos.value &&
+        !faltanConcretos.value &&
+        !materialesSinPrecio.value.length &&
+        sinExistenciaParaLista.value.length === 0,
 );
 
 // El botón «Guardar» se bloquea mientras falte algo obligatorio: objetivo de la
-// orden, materiales concretos de la ficha, taller/empresa externa según el tipo
-// o una cantidad planificada mayor que cero.
+// orden, materiales concretos de la ficha, su precio, taller/empresa externa
+// según el tipo o una cantidad planificada mayor que cero.
 const tallerRequerido = computed(() => form.tipo !== 'externa' && !form.taller_id);
 const empresaExternaRequerida = computed(() => form.tipo === 'externa' && !form.empresa_externa_id);
 const cantidadInvalida = computed(() => {
@@ -315,6 +344,7 @@ const puedeGuardar = computed(
     () =>
         !sinObjetivos.value &&
         !faltanConcretos.value &&
+        !materialesSinPrecio.value.length &&
         !tallerRequerido.value &&
         !empresaExternaRequerida.value &&
         !cantidadInvalida.value,
@@ -323,6 +353,9 @@ const puedeGuardar = computed(
 const motivoNoGuardar = computed(() => {
     if (sinObjetivos.value) return 'Selecciona el producto o el material procesado de la orden.';
     if (faltanConcretos.value) return 'Faltan materiales concretos por elegir.';
+    if (materialesSinPrecio.value.length) {
+        return 'Sin precio registrado: ' + materialesSinPrecio.value.join(' · ') + '.';
+    }
     if (tallerRequerido.value) return 'Selecciona el taller de la orden.';
     if (empresaExternaRequerida.value) return 'Selecciona la empresa externa de la orden.';
     if (cantidadInvalida.value) return 'La cantidad planificada debe ser mayor que cero.';
@@ -332,6 +365,9 @@ const motivoNoGuardar = computed(() => {
 const motivoNoPasarALista = computed(() => {
     if (sinObjetivos.value) return 'Selecciona el producto o el material procesado de la orden.';
     if (faltanConcretos.value) return 'Faltan materiales concretos por elegir.';
+    if (materialesSinPrecio.value.length) {
+        return 'Sin precio registrado: ' + materialesSinPrecio.value.join(' · ') + '.';
+    }
     if (!sinExistenciaParaLista.value.length) return '';
 
     return (
@@ -703,7 +739,7 @@ watch(
 
 <template>
     <section class="space-y-6">
-        <Modal :show="props.show" @close="closeModal" :maxWidth="'xl6'">
+        <Modal :show="props.show" @close="closeModal" :maxWidth="'xl8'">
             <form class="p-6" @submit.prevent="create">
                 <div class="mb-6 flex items-center justify-between">
                     <div>
@@ -1120,7 +1156,8 @@ watch(
                         La ficha declara las bases de familia (por ejemplo COM-CAP-055); aquí se define el material con el
                         color o la talla que realmente se va a gastar en esta OP, que debe ser un hijo de esa base
                         (COM-CAP-055-01, COM-CAP-055-02, ...). Los materiales sin base arriba se consumen tal como están,
-                        sin elección. El inventario, el faltante y el costo se calculan con el material elegido.
+                        sin elección. El inventario, el faltante y el costo se calculan con el material elegido, que debe
+                        tener su precio registrado.
                     </p>
 
                     <div class="mt-3 space-y-4">
@@ -1164,6 +1201,13 @@ watch(
 
                     <p v-if="faltanConcretos" class="mt-2 text-xs font-medium text-amber-700 dark:text-amber-400">
                         Faltan materiales concretos por elegir; sin ellos la orden no se puede registrar.
+                    </p>
+                    <p
+                        v-if="materialesSinPrecio.length"
+                        class="mt-2 text-xs font-medium text-rose-700 dark:text-rose-400"
+                    >
+                        Sin precio registrado: {{ materialesSinPrecio.join(' · ') }}. La orden se costearía en cero, así que
+                        hay que registrar el precio del material antes de guardarla.
                     </p>
                     <InputError class="mt-2" :message="form.errors.materiales_concretos" />
                 </div>

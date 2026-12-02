@@ -14,6 +14,7 @@ import HistorialMovimientos from '@/pages/Material/HistorialMovimientos.vue';
 import HistorialMultiples from '@/pages/Material/HistorialMultiples.vue';
 import RegistrarCompra from '@/pages/Material/RegistrarCompra.vue';
 import ProyeccionMaterialModal from '@/pages/Material/ProyeccionMaterialModal.vue';
+import ObservacionesMaterialModal from '@/pages/Material/ObservacionesMaterialModal.vue';
 
 import {
     ArrowPathIcon,
@@ -27,6 +28,7 @@ import {
     ChevronUpIcon,
     ClockIcon,
     CubeIcon,
+    DocumentTextIcon,
     EllipsisVerticalIcon,
     ExclamationTriangleIcon,
     FunnelIcon,
@@ -211,6 +213,57 @@ const estaProcesado = (valor: any): boolean =>
 /** Un material es genérico cuando el flag `generico` está activo. */
 const esGenerico = (valor: any): boolean =>
     valor === true || valor === 1 || valor === '1' || String(valor).toLowerCase() === 'true';
+
+type GrupoVariantes = {
+    etiqueta: string;
+    chipsClass: string;
+    nombres: string[];
+    extras: string;
+    restantes: number;
+};
+
+const MAX_CHIPS_POR_GRUPO = 3;
+
+/**
+ * Color y talla fusionados en una columna: una fila de chips por grupo. Los nombres
+ * salen de las variantes del material (los hijos de una base); si no tiene, manda lo
+ * digitado en su columna. La talla es variante de tipo «variante»; «color» es el otro.
+ */
+const gruposVariantes = (m: any): GrupoVariantes[] => {
+    const variantes: any[] = Array.isArray(m?.variants) ? m.variants : [];
+
+    return [
+        {
+            etiqueta: 'Color',
+            tipo: 'color',
+            campo: m?.color,
+            chipsClass: 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300',
+        },
+        {
+            etiqueta: 'Talla',
+            tipo: 'variante',
+            campo: m?.talla_tamano,
+            chipsClass: 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300',
+        },
+    ]
+        .map((grupo) => {
+            const deVariante: string[] = variantes
+                .filter((v: any) => String(v?.tipo) === grupo.tipo)
+                .map((v: any) => String(v?.nombre ?? '').trim());
+            const suelto = String(grupo.campo ?? '').trim();
+            const nombres: string[] = (deVariante.length ? deVariante : suelto ? [suelto] : [])
+                .filter((nombre: string) => nombre !== '');
+
+            return {
+                etiqueta: grupo.etiqueta,
+                chipsClass: grupo.chipsClass,
+                nombres: nombres.slice(0, MAX_CHIPS_POR_GRUPO),
+                extras: nombres.slice(MAX_CHIPS_POR_GRUPO).join(', '),
+                restantes: Math.max(0, nombres.length - MAX_CHIPS_POR_GRUPO),
+            };
+        })
+        .filter((grupo) => grupo.nombres.length > 0);
+};
 
 /** En qué OPs abiertas trabaja este material. */
 const opsDe = (m: any): number[] => ((props.opPorMaterial as any)?.[String(m?.id)] ?? []) as number[];
@@ -651,31 +704,6 @@ watch(paginas, (n) => {
 
 /* ------------------------------- Estilos -------------------------------- */
 
-const ESTADO_ESTILOS: Record<string, { dot: string; badge: string }> = {
-    activo: {
-        dot: 'bg-emerald-500',
-        badge: 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300',
-    },
-    inactivo: {
-        dot: 'bg-slate-400',
-        badge: 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-500/30 dark:bg-slate-500/10 dark:text-slate-300',
-    },
-    obsoleto: {
-        dot: 'bg-rose-500',
-        badge: 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300',
-    },
-    agotado: {
-        dot: 'bg-orange-500',
-        badge: 'border-orange-200 bg-orange-50 text-orange-800 dark:border-orange-500/30 dark:bg-orange-500/10 dark:text-orange-300',
-    },
-};
-
-const estiloEstado = (nombre: string) =>
-    ESTADO_ESTILOS[normalizar(nombre)] ?? {
-        dot: 'bg-muted-foreground/50',
-        badge: 'border-border bg-muted text-muted-foreground',
-    };
-
 const chipClass = (activo: boolean) => [
     'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
     activo
@@ -690,21 +718,24 @@ const segmentoClass = (activo: boolean) => [
         : 'text-muted-foreground hover:bg-muted hover:text-foreground',
 ];
 
+/**
+ * El estado no necesita columna: es un punto de color al lado del código. Color y
+ * talla van fusionados (una sola columna con sus dos filas de chips) y las
+ * observaciones se leen en un modal desde el botón de la fila, para dejarle todo
+ * el ancho posible al nombre del material.
+ */
 const columnas = [
-    { key: 'codigo_material', label: 'Código', sortable: true, align: 'left', headerClass: 'min-w-[120px]', cellClass: 'min-w-[120px]' },
-    { key: 'material', label: 'Material', sortable: true, align: 'left', headerClass: 'min-w-[200px]', cellClass: 'min-w-[200px]' },
-    { key: 'modelo_diseno_acabado', label: 'Modelo - diseño - acabado', sortable: true, align: 'left', headerClass: 'hidden min-w-[160px] xl:table-cell', cellClass: 'hidden min-w-[160px] xl:table-cell' },
+    { key: 'codigo_material', label: 'Código', sortable: true, align: 'left', headerClass: 'w-[104px]', cellClass: 'w-[104px]' },
+    { key: 'material', label: 'Material', sortable: true, align: 'left', headerClass: 'min-w-[300px]', cellClass: 'min-w-[300px]' },
+    { key: 'modelo_diseno_acabado', label: 'Modelo - diseño - acabado', sortable: true, align: 'left', headerClass: 'hidden min-w-[130px] xl:table-cell', cellClass: 'hidden min-w-[130px] xl:table-cell' },
     { key: 'last_purchase_price', label: 'Último precio', sortable: true, align: 'right', headerClass: 'min-w-[140px]', cellClass: 'min-w-[140px]' },
     { key: 'existencia_actual', label: 'Existencia', sortable: true, align: 'right', headerClass: 'w-[120px]', cellClass: 'w-[120px]' },
     { key: 'proyeccion', label: 'Proyectado', sortable: true, align: 'right', headerClass: 'w-[130px]', cellClass: 'w-[130px]' },
     { key: 'gasto_diario', label: 'Gasto diario', sortable: true, align: 'right', headerClass: 'w-[130px]', cellClass: 'w-[130px]' },
-    { key: 'estado', label: 'Estado', sortable: true, align: 'left', headerClass: 'min-w-[130px]', cellClass: 'min-w-[130px]' },
     { key: 'material_procesado', label: 'Procesado', sortable: true, align: 'left', headerClass: 'min-w-[110px]', cellClass: 'min-w-[110px]' },
     { key: 'proveedor', label: 'Proveedor', sortable: true, align: 'left', headerClass: 'hidden min-w-[140px] md:table-cell', cellClass: 'hidden min-w-[140px] md:table-cell' },
 
-    { key: 'color', label: 'Color', sortable: true, align: 'left', headerClass: 'hidden min-w-[130px] xl:table-cell', cellClass: 'hidden min-w-[130px] xl:table-cell' },
-    { key: 'talla_tamano', label: 'Talla / tamaño', sortable: true, align: 'left', headerClass: 'hidden min-w-[130px] xl:table-cell', cellClass: 'hidden min-w-[130px] xl:table-cell' },
-    { key: 'observaciones', label: 'Observaciones', sortable: false, align: 'left', headerClass: 'hidden min-w-[200px] 2xl:table-cell', cellClass: 'hidden min-w-[200px] 2xl:table-cell' },
+    { key: 'color_talla', label: 'Color / talla', sortable: false, align: 'left', headerClass: 'hidden min-w-[190px] xl:table-cell', cellClass: 'hidden min-w-[190px] xl:table-cell' },
 ] as const;
 
 const selectClass = 'h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/30';
@@ -734,7 +765,17 @@ const data = reactive({
     historialMateriales: [] as any[],
     proyeccionOpen: false,
     proyeccionMaterial: null as any,
+    observacionesOpen: false,
+    observacionesMaterial: null as any,
 });
+
+const abrirObservaciones = (material: any) => {
+    data.observacionesMaterial = material;
+    data.observacionesOpen = true;
+};
+
+const tieneObservaciones = (material: any): boolean =>
+    String(material?.observaciones ?? '').trim() !== '';
 
 const abrirProyeccion = (material: any) => {
     data.proyeccionMaterial = material;
@@ -1275,7 +1316,7 @@ const breadcrumbCollapsed = ref(false);
                                 </th>
 
                                 <th scope="col"
-                                    class="sticky right-0 z-30 w-[136px] border-l border-border bg-muted px-2 py-2.5 text-right text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                                    class="sticky right-0 z-30 w-[148px] border-l border-border bg-muted px-2 py-2.5 text-right text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                                     Acciones
                                 </th>
                             </tr>
@@ -1314,18 +1355,24 @@ const breadcrumbCollapsed = ref(false);
                                         class="rounded border-input bg-background text-primary focus:ring-2 focus:ring-ring" />
                                 </td>
 
-                                <!-- Código -->
+                                <!-- Código: corto, con el estado como punto de color -->
                                 <td class="px-3 py-3 align-top">
-                                    <span class="font-semibold tabular-nums tracking-tight text-foreground">
-                                        {{ material.codigo_material || '—' }}
+                                    <span class="flex items-center gap-1.5">
+                                        <span role="img" class="h-2 w-2 shrink-0 rounded-full ring-1 ring-inset ring-black/5"
+                                            :class="material._estado === 'Activo' ? 'bg-emerald-500' : 'bg-rose-500'"
+                                            :aria-label="`Estado: ${material._estado}`"
+                                            :title="material._estado"></span>
+                                        <span class="whitespace-nowrap text-xs font-semibold tabular-nums tracking-tight text-foreground">
+                                            {{ material.codigo_material || '—' }}
+                                        </span>
                                     </span>
                                 </td>
 
-                                <!-- Material -->
+                                <!-- Material: el nombre va completo, se parte en varias líneas -->
                                 <td class="px-3 py-3 align-top">
-                                    <div class="flex max-w-[220px] flex-col gap-0.5">
-                                        <span class="flex items-center gap-1.5">
-                                            <span class="truncate font-medium text-foreground"
+                                    <div class="flex max-w-[380px] flex-col gap-0.5">
+                                        <span class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                            <span class="break-words font-medium leading-snug text-foreground"
                                                 :title="material.nombre_material || material.nombre_base">
                                                 {{ material.nombre_material || material.nombre_base || '—' }}
                                             </span>
@@ -1335,7 +1382,7 @@ const breadcrumbCollapsed = ref(false);
                                                 Base
                                             </span>
                                         </span>
-                                        <span class="truncate text-[11px] text-muted-foreground">
+                                        <span class="text-[11px] text-muted-foreground">
                                             {{ material.categoria || 'Sin categoría' }}
                                         </span>
                                         <span v-if="mostrarOps && opsDe(material).length"
@@ -1348,10 +1395,12 @@ const breadcrumbCollapsed = ref(false);
                                         </span>
                                     </div>
                                 </td>
-                                <!-- Modelo - diseño - acabado -->
+                                <!-- Modelo - diseño - acabado: este sí se recorta, el title lo dice entero -->
                                 <td class="hidden px-3 py-3 align-top xl:table-cell">
-                                    <span class="text-sm text-foreground">{{ material.modelo_diseno_acabado ||
-                                        material.variante_atributo_sugerido || '—' }}</span>
+                                    <span class="block max-w-[150px] truncate text-sm text-foreground"
+                                        :title="material.modelo_diseno_acabado || material.variante_atributo_sugerido || ''">
+                                        {{ material.modelo_diseno_acabado || material.variante_atributo_sugerido || '—' }}
+                                    </span>
                                 </td>
 
                                 <!-- Último precio -->
@@ -1452,17 +1501,6 @@ const breadcrumbCollapsed = ref(false);
                                     </div>
                                 </td>
 
-                                <!-- Estado -->
-                                <td class="px-3 py-3 align-top">
-                                    <span
-                                        class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
-                                        :class="estiloEstado(material._estado).badge">
-                                        <span class="h-1.5 w-1.5 rounded-full"
-                                            :class="estiloEstado(material._estado).dot"></span>
-                                        {{ material._estado }}
-                                    </span>
-                                </td>
-
                                 <!-- Procesado -->
                                 <td class="px-3 py-3 align-top">
                                     <span
@@ -1498,59 +1536,35 @@ const breadcrumbCollapsed = ref(false);
 
 
 
-                                <!-- Color -->
+                                <!-- Color / talla fusionados -->
                                 <td class="hidden px-3 py-3 align-top xl:table-cell">
-                                    <div v-if="material.variants?.filter((v: any) => v.tipo === 'color')?.length"
-                                        class="flex max-w-[200px] flex-wrap items-center gap-1">
-                                        <span
-                                            v-for="variante in material.variants.filter((v: any) => v.tipo === 'color').slice(0, 3)"
-                                            :key="variante.id"
-                                            class="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
-                                            {{ variante.nombre }}
-                                        </span>
-                                        <span v-if="material.variants.filter((v: any) => v.tipo === 'color').length > 3"
-                                            class="text-[10px] font-medium text-muted-foreground"
-                                            :title="material.variants.filter((v: any) => v.tipo === 'color').slice(3).map((v: any) => v.nombre).join(', ')">
-                                            +{{material.variants.filter((v: any) => v.tipo === 'color').length - 3}}
-                                        </span>
+                                    <div class="flex max-w-[250px] flex-col gap-1">
+                                        <div v-for="grupo in gruposVariantes(material)" :key="grupo.etiqueta"
+                                            class="flex items-start gap-1.5">
+                                            <span
+                                                class="mt-0.5 w-9 shrink-0 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                                {{ grupo.etiqueta }}
+                                            </span>
+                                            <span class="flex flex-wrap items-center gap-1">
+                                                <span v-for="nombre in grupo.nombres" :key="nombre"
+                                                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                                                    :class="grupo.chipsClass">
+                                                    {{ nombre }}
+                                                </span>
+                                                <span v-if="grupo.restantes"
+                                                    class="text-[10px] font-medium text-muted-foreground"
+                                                    :title="grupo.extras">
+                                                    +{{ grupo.restantes }}
+                                                </span>
+                                            </span>
+                                        </div>
+                                        <span v-if="!gruposVariantes(material).length"
+                                            class="text-xs text-muted-foreground">Sin color ni talla</span>
                                     </div>
-                                    <span v-else class="text-sm text-foreground">{{ material.color || '—' }}</span>
-                                </td>
-
-                                <!-- Talla / tamaño -->
-                                <td class="hidden px-3 py-3 align-top xl:table-cell">
-                                    <div v-if="material.variants?.filter((v: any) => v.tipo === 'variante')?.length"
-                                        class="flex max-w-[200px] flex-wrap items-center gap-1">
-                                        <span
-                                            v-for="variante in material.variants.filter((v: any) => v.tipo === 'variante').slice(0, 3)"
-                                            :key="variante.id"
-                                            class="inline-flex items-center rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300">
-                                            {{ variante.nombre }}
-                                        </span>
-                                        <span
-                                            v-if="material.variants.filter((v: any) => v.tipo === 'variante').length > 3"
-                                            class="text-[10px] font-medium text-muted-foreground"
-                                            :title="material.variants.filter((v: any) => v.tipo === 'variante').slice(3).map((v: any) => v.nombre).join(', ')">
-                                            +{{material.variants.filter((v: any) => v.tipo === 'variante').length - 3
-                                            }}
-                                        </span>
-                                    </div>
-                                    <span v-else class="text-sm text-foreground">{{ material.talla_tamano || '—'
-                                        }}</span>
-                                </td>
-
-                                <!-- Observaciones -->
-                                <td class="hidden px-3 py-3 align-top 2xl:table-cell">
-                                    <span v-if="material.observaciones"
-                                        v-tooltip="{ content: material.observaciones, delay: { show: 200, hide: 100 } }"
-                                        class="block max-w-[220px] truncate text-xs text-muted-foreground">
-                                        {{ material.observaciones }}
-                                    </span>
-                                    <span v-else class="text-xs text-muted-foreground">—</span>
                                 </td>
 
                                 <!-- Acciones -->
-                                <td class="sticky right-0 z-10 w-[136px] border-l border-border/60 px-2 py-2 align-middle shadow-[-8px_0_16px_-16px_rgba(0,0,0,0.35)] transition-colors"
+                                <td class="sticky right-0 z-10 w-[148px] border-l border-border/60 px-2 py-2 align-middle shadow-[-8px_0_16px_-16px_rgba(0,0,0,0.35)] transition-colors"
                                     :class="[
                                         procesadoSinFicha(material)
                                             ? (data.selectedId.includes(material.id)
@@ -1561,6 +1575,17 @@ const breadcrumbCollapsed = ref(false);
                                                 : 'bg-card group-hover:bg-muted/40'),
                                     ]">
                                     <div class="flex items-center justify-end gap-1">
+                                        <button type="button" @click="abrirObservaciones(material)"
+                                            :title="tieneObservaciones(material) ? 'Ver observaciones' : 'Sin observaciones'"
+                                            :aria-label="`Observaciones de ${material.codigo_material || material.nombre_material || material.nombre_base}`"
+                                            :class="[
+                                                'inline-flex h-7 w-7 items-center justify-center rounded-md border shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                                                tieneObservaciones(material)
+                                                    ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300'
+                                                    : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground',
+                                            ]">
+                                            <DocumentTextIcon class="h-4 w-4" />
+                                        </button>
                                         <button v-if="can(['update Material'])" type="button"
                                             @click="accionFila('edit', material)" title="Editar"
                                             :aria-label="`Editar ${material.codigo_material || material.nombre_material || material.nombre_base}`"
@@ -1648,15 +1673,27 @@ const breadcrumbCollapsed = ref(false);
                 <!-- Paginación -->
                 <footer v-if="!cargando && totalFiltrado > 0"
                     class="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-card px-3 py-2.5 sm:px-4">
-                    <p class="text-xs text-muted-foreground" role="status" aria-live="polite">
-                        Mostrando
-                        <span class="font-medium tabular-nums text-foreground">{{ rango.desde }}–{{ rango.hasta
-                            }}</span>
-                        de
-                        <span class="font-medium tabular-nums text-foreground">{{ totalFiltrado }}</span>
-                        <span v-if="data.selectedId.length" class="ml-2 text-foreground">· {{ data.selectedId.length }}
-                            seleccionados</span>
-                    </p>
+                    <div class="flex flex-col gap-1">
+                        <p class="text-xs text-muted-foreground" role="status" aria-live="polite">
+                            Mostrando
+                            <span class="font-medium tabular-nums text-foreground">{{ rango.desde }}–{{ rango.hasta
+                                }}</span>
+                            de
+                            <span class="font-medium tabular-nums text-foreground">{{ totalFiltrado }}</span>
+                            <span v-if="data.selectedId.length" class="ml-2 text-foreground">· {{ data.selectedId.length }}
+                                seleccionados</span>
+                        </p>
+
+                        <!-- Leyenda del punto de color que acompaña al código -->
+                        <p class="flex items-center gap-3 text-[11px] text-muted-foreground">
+                            <span class="inline-flex items-center gap-1.5">
+                                <span class="h-2 w-2 rounded-full bg-emerald-500"></span> Activo
+                            </span>
+                            <span class="inline-flex items-center gap-1.5">
+                                <span class="h-2 w-2 rounded-full bg-rose-500"></span> Inactivo
+                            </span>
+                        </p>
+                    </div>
 
                     <nav class="flex items-center gap-1" aria-label="Paginación">
                         <button type="button" @click="cambiarPagina(1)" :disabled="paginaActual === 1"
@@ -1729,6 +1766,9 @@ const breadcrumbCollapsed = ref(false);
 
         <ProyeccionMaterialModal :show="data.proyeccionOpen" :material="data.proyeccionMaterial"
             :proyeccion="data.proyeccionMaterial?._proyeccionDetalle ?? null" @close="data.proyeccionOpen = false" />
+
+        <ObservacionesMaterialModal :show="data.observacionesOpen" :material="data.observacionesMaterial"
+            @close="data.observacionesOpen = false" />
     </AppLayout>
 </template>
 

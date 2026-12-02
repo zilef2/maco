@@ -88,6 +88,13 @@ const normalizar = (valor: any): string =>
         .replace(/\s+/g, ' ')
         .trim();
 
+/** Una celda de categoría admite varias separadas por coma. */
+const categoriasDe = (valor: any): string[] =>
+    String(valor ?? '')
+        .split(',')
+        .map((categoria) => categoria.trim())
+        .filter((categoria) => categoria !== '');
+
 const preparadas = computed(() =>
     filas.value.map((proveedor: any) => ({
         ...proveedor,
@@ -112,6 +119,9 @@ const preparadas = computed(() =>
     })),
 );
 
+const tieneCategoria = (proveedor: any, filtro: string): boolean =>
+    categoriasDe(proveedor.categoria).some((categoria) => normalizar(categoria) === normalizar(filtro));
+
 const baseSinEstado = computed(() =>
     preparadas.value.filter((proveedor: any) => {
         if (state.busqueda.trim() && !proveedor._busqueda.includes(normalizar(state.busqueda))) {
@@ -123,7 +133,7 @@ const baseSinEstado = computed(() =>
         if (state.tipoFiltro && normalizar(proveedor.tipo_proveedor) !== normalizar(state.tipoFiltro)) {
             return false;
         }
-        if (state.categoriaFiltro && normalizar(proveedor.categoria) !== normalizar(state.categoriaFiltro)) {
+        if (state.categoriaFiltro && !tieneCategoria(proveedor, state.categoriaFiltro)) {
             return false;
         }
         return true;
@@ -141,7 +151,7 @@ const baseSinFicha = computed(() =>
         if (state.tipoFiltro && normalizar(proveedor.tipo_proveedor) !== normalizar(state.tipoFiltro)) {
             return false;
         }
-        if (state.categoriaFiltro && normalizar(proveedor.categoria) !== normalizar(state.categoriaFiltro)) {
+        if (state.categoriaFiltro && !tieneCategoria(proveedor, state.categoriaFiltro)) {
             return false;
         }
         return true;
@@ -223,7 +233,7 @@ const opcionesEstado = computed(() => [
 const opcionesCategoria = computed<string[]>(() => {
     const vistas = new Set<string>();
 
-    return [...(props.opcionesSelect?.categoria ?? []), ...preparadas.value.map((p: any) => p.categoria)]
+    return [...(props.opcionesSelect?.categoria ?? []), ...preparadas.value.flatMap((p: any) => categoriasDe(p.categoria))]
         .map((categoria) => String(categoria ?? '').trim())
         .filter((categoria) => {
             if (categoria === '' || vistas.has(normalizar(categoria))) return false;
@@ -611,13 +621,15 @@ const breadcrumbCollapsed = ref(false);
                                 </td>
 
                                 <td class="px-3 py-3 align-top">
-                                    <span
-                                        v-if="proveedor.categoria"
-                                        class="border-border bg-muted/60 text-foreground inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium"
-                                        :title="proveedor.categoria"
-                                    >
-                                        {{ proveedor.categoria }}
-                                    </span>
+                                    <div v-if="categoriasDe(proveedor.categoria).length" class="flex max-w-[190px] flex-wrap gap-1">
+                                        <span
+                                            v-for="categoria in categoriasDe(proveedor.categoria)"
+                                            :key="categoria"
+                                            class="border-border bg-muted/60 text-foreground inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                                        >
+                                            {{ categoria }}
+                                        </span>
+                                    </div>
                                     <span v-else class="text-muted-foreground text-xs">—</span>
                                 </td>
 

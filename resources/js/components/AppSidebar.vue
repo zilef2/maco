@@ -203,7 +203,7 @@ const navDropdown = computed<NavGroup[]>(() => {
         },
     ];
 
-    if (esSuperadmin.value) {
+    // if (esSuperadmin.value) {
         items.push({
             label: 'Sistema',
             icon: Settings,
@@ -215,7 +215,7 @@ const navDropdown = computed<NavGroup[]>(() => {
                 },
             ],
         });
-    }
+    // }
 
     return items;
 });

@@ -38,7 +38,7 @@ class ExcelProveedoresService
         'ciudad',
         'telefono_principal',
         'tipo_proveedor',
-        'que_suministra',
+        'categoria',
         'persona_contacto',
         'celular_contacto',
         'forma_pago',
@@ -64,7 +64,7 @@ class ExcelProveedoresService
         'ciudad'               => 'ciudad',
         'telefonoprincipal'    => 'telefono_principal',
         'tipoproveedor'        => 'tipo_proveedor',
-        'quesuministra'        => 'que_suministra',
+        'categoria'            => 'categoria',
         'personacontacto'      => 'persona_contacto',
         'personadecontacto'    => 'persona_contacto',
         'celularcontacto'      => 'celular_contacto',
@@ -92,7 +92,7 @@ class ExcelProveedoresService
         'ciudad'                 => ['max' => 255],
         'telefono_principal'     => ['max' => 50],
         'tipo_proveedor'         => ['in' => Proveedor::TIPOS_PROVEEDOR],
-        'que_suministra'         => ['max' => 1000],
+        'categoria'              => ['max' => 255],
         'persona_contacto'       => ['max' => 255],
         'celular_contacto'       => ['max' => 50],
         'forma_pago'             => ['in' => Proveedor::FORMAS_PAGO],
@@ -209,6 +209,10 @@ class ExcelProveedoresService
                 $valor = $this->limpiarValor($fila[$indice] ?? null);
                 $registro[$canonica] = $valor === '' ? null : $valor;
             }
+
+            // «Categoria» es una lista (un proveedor puede dar cuero y telas):
+            // la coma solo separa, así que se guarda pareja y sin repetidas.
+            $registro['categoria'] = Proveedor::normalizarListaCategorias($registro['categoria'] ?? null);
 
             $this->validarRegistro($registro, $numeroFila, $errores);
 

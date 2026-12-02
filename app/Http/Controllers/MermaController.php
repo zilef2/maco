@@ -88,6 +88,8 @@ class MermaController extends Controller
                     'talla' => $merma->talla,
                     'cantidad' => (int) $merma->cantidad,
                     'costo_unitario' => (float) $merma->costo_unitario,
+                    'costo_material_perdida' => (float) $merma->costo_material_perdida,
+                    'costo_proceso_perdida' => (float) $merma->costo_proceso_perdida,
                     'costo_total_perdida' => (float) $merma->costo_total_perdida,
                     'fecha_registro' => $fecha?->toIso8601String(),
                     'mes' => $fecha?->format('Y-m'),

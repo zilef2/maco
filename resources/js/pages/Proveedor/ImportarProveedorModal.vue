@@ -24,7 +24,7 @@ const COLUMNAS_OPCIONALES = [
     'Ciudad',
     'Teléfono principal',
     'Tipo proveedor',
-    'Qué suministra',
+    'Categoria',
     'Persona de contacto',
     'Celular contacto',
     'Forma de pago',
@@ -168,7 +168,8 @@ watch(() => props.show, (visible) => {
                 </ul>
                 <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                     Si el NIT o el nombre comercial ya existe, se actualiza el registro; si no, se crea.
-                    Las celdas vacías no borran los datos que ya tenía el proveedor. La importación se
+                    Las celdas vacías no borran los datos que ya tenía el proveedor. En «Categoria» caben
+                    varias separadas por coma (Cuero, Telas). La importación se
                     procesa en segundo plano y recibirás una notificación al finalizar.
                 </p>
             </details>

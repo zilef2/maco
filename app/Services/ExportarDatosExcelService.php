@@ -195,7 +195,7 @@ class ExportarDatosExcelService
                         // La subida exige la columna fila por fila y «Otro» es un
                         // valor del catálogo: una ficha sin tipo exporta «Otro».
                         'Tipo proveedor' => $tercero->tipo_proveedor ?: 'Otro',
-                        'Qué suministra' => $tercero->que_suministra,
+                        'Categoria' => $tercero->categoria,
                         'Persona de contacto' => $tercero->persona_contacto,
                         'Celular' => $tercero->celular_contacto,
                         'plazo de pago' => $tercero->forma_pago,

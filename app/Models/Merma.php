@@ -25,6 +25,8 @@ class Merma extends Model
         'cantidad',
         'fecha_registro',
         'costo_unitario',
+        'costo_material_perdida',
+        'costo_proceso_perdida',
         'costo_total_perdida',
         'responsable_id',
         'observaciones',
@@ -34,6 +36,8 @@ class Merma extends Model
         'fecha_registro' => 'datetime',
         'cantidad' => 'integer',
         'costo_unitario' => 'decimal:2',
+        'costo_material_perdida' => 'decimal:2',
+        'costo_proceso_perdida' => 'decimal:2',
         'costo_total_perdida' => 'decimal:2',
     ];
 

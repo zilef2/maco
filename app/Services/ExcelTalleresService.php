@@ -44,7 +44,7 @@ class ExcelTalleresService
         'correo_electronico',
         'ciudad',
         'telefono_principal',
-        'que_suministra',
+        'categoria',
         'persona_contacto',
         'celular_contacto',
         'forma_pago',
@@ -102,7 +102,7 @@ class ExcelTalleresService
         'telefono'             => 'telefono_principal',
         'telefonoprincipal'    => 'telefono_principal',
         'tipoproveedor'        => 'tipo_proveedor',
-        'quesuministra'        => 'que_suministra',
+        'categoria'            => 'categoria',
         'personacontacto'      => 'persona_contacto',
         'personadecontacto'    => 'persona_contacto',
         'celular'              => 'celular_contacto',
@@ -139,7 +139,7 @@ class ExcelTalleresService
         'correo_electronico'     => ['email' => true, 'max' => 255],
         'ciudad'                 => ['max' => 255],
         'telefono_principal'     => ['max' => 50],
-        'que_suministra'         => ['max' => 1000],
+        'categoria'              => ['max' => 255],
         'persona_contacto'       => ['max' => 255],
         'celular_contacto'       => ['max' => 50],
         'tiempo_entrega'         => ['max' => 255],
@@ -304,6 +304,10 @@ class ExcelTalleresService
                 $valor = $this->limpiarValor($fila[$indice] ?? null);
                 $registro[$canonica] = $valor === '' ? null : $valor;
             }
+
+            // «Categoria» es una lista (un proveedor puede dar cuero y telas):
+            // la coma solo separa, así que se guarda pareja y sin repetidas.
+            $registro['categoria'] = Tercero::normalizarListaCategorias($registro['categoria'] ?? null);
 
             $this->canonizarCatalogos($registro, $numeroFila, $errores);
             $this->validarRegistro($registro, $numeroFila, $errores);

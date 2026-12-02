@@ -274,8 +274,12 @@ export const explicaciones: Explicacion[] = [
             'material prices',
             'porque cambio el costo',
             'parametro de costos',
+            'historial de existencias',
+            'costo del movimiento',
+            'grafica de precios',
+            'costo del material en el tiempo',
         ],
-        actualizada: '2026-11-11',
+        actualizada: '2026-11-30',
         bloques: [
             {
                 tipo: 'texto',
@@ -336,7 +340,12 @@ export const explicaciones: Explicacion[] = [
                     {
                         pregunta: '¿Dónde veo el histórico de precios de un material?',
                         respuesta:
-                            'En Materiales → «Editar material», debajo de «Precio de última compra»: la lista completa de material_prices con su fecha, la marca «último» en la primera fila y el promedio de todas. En el listado de Materiales, la columna «Último precio» muestra el vigente y los anteriores con su fecha.',
+                            'En Materiales → «Editar material», debajo de «Precio de última compra»: la lista completa de material_prices con su fecha, la marca «último» en la primera fila y el promedio de todas. En el listado de Materiales, la columna «Último precio» muestra el vigente y los anteriores con su fecha. En «Historial de Existencias» (el reloj de la fila) cada movimiento trae su Costo y una gráfica mini con la serie de precios por fecha.',
+                    },
+                    {
+                        pregunta: '¿De dónde sale el «Costo» del historial de existencias si los movimientos no guardan precio?',
+                        respuesta:
+                            'Se resuelve al leer: el costo de un movimiento es el último precio del material con fecha igual o anterior a la de ese movimiento. Por eso puede quedar vacío —un movimiento más viejo que el primer precio registrado no tiene costo— y por eso, si se anota un precio con fecha pasada, el histórico lo muestra en los movimientos desde ese día.',
                     },
                     {
                         pregunta: '¿Y en el producto se ven los dos costos?',
@@ -360,6 +369,8 @@ export const explicaciones: Explicacion[] = [
             'tablas orden_produccion_costos_materiales, orden_produccion_costos_cambios, material_prices',
             'resources/js/pages/parametro/Index.vue y resources/js/pages/OrdenProduccion/DetalleEstadoModal.vue',
             'resources/js/pages/Material/Edit.vue (histórico de precios) y resources/js/pages/Material/Index.vue',
+            'app/Traits/MaterialMovimientoTrait.php (historicoMovimientos: preciosDelMaterial y anotarCostoEnMovimientos resuelven el costo de cada movimiento)',
+            'resources/js/pages/Material/HistorialMovimientos.vue (columna «Costo» con su variación y la gráfica mini de la serie de precios)',
         ],
     },
     {
@@ -657,8 +668,12 @@ export const explicaciones: Explicacion[] = [
             'todas las categorias',
             'parametros material',
             'nombre del material bloqueado',
+            'estado en el listado',
+            'punto verde rojo',
+            'color y talla fusionados',
+            'observaciones modal',
         ],
-        actualizada: '2026-11-29',
+        actualizada: '2026-11-30',
         bloques: [
             {
                 tipo: 'texto',
@@ -723,6 +738,19 @@ export const explicaciones: Explicacion[] = [
                 ],
             },
             {
+                tipo: 'subtitulo',
+                texto: 'Cómo se lee la fila del listado',
+            },
+            {
+                tipo: 'lista',
+                items: [
+                    'El estado no tiene columna: es el punto de color al lado del código — verde si está Activo, rojo si está Inactivo (la leyenda está al pie del listado). Para filtrar sigue arriba el segmento Ambos / Activos / Inactivos y para cambiarlo, el botón del encabezado en «Editar material».',
+                    'El código se muestra en tamaño pequeño para dejarle el ancho al nombre: la columna «Material» escribe el nombre completo partiéndolo en varias líneas, mientras «Modelo - diseño - acabado» es la única que se recorta con puntos suspensivos (el título al pasar el mouse dice el valor entero).',
+                    'Color y talla comparten la columna «Color / talla»: una fila de chips por grupo, en azul los colores y en violeta las tallas. Salen de las variantes del material y, si no tiene, de lo digitado en sus campos. Se muestran hasta 3 por grupo y el +N esconde el resto en el título.',
+                    'Las observaciones se abren con el botón del documento en la columna Acciones — ámbar cuando el material tiene texto, gris cuando está vacío. El modal es solo lectura: se editan en «Editar material».',
+                ],
+            },
+            {
                 tipo: 'nota',
                 tono: 'info',
                 texto:
@@ -743,7 +771,8 @@ export const explicaciones: Explicacion[] = [
             'app/Services/PlantillasExcelService.php (columnas y ejemplos del formato de materiales)',
             'app/Services/ExcelMaterialesService.php (el formato del código y la columna «Base si o no», que es la única que define el rol)',
             'resources/js/pages/Material/Create.vue y Edit.vue (selectores de código con «Otro», nombre base sugerido, campo bloqueado de nombre del material y el toggle de estado en el encabezado)',
-            'resources/js/pages/Material/Index.vue (titulos manda los campos del modal; la columna «Material» lee nombre_material antes que nombre_base)',
+            'resources/js/pages/Material/Index.vue (titulos manda los campos del modal; la columna «Material» lee nombre_material antes que nombre_base; el punto de color del código sale de _estado y gruposVariantes fusiona color y talla)',
+            'resources/js/pages/Material/ObservacionesMaterialModal.vue (modal de solo lectura abierto desde el botón del documento en Acciones)',
         ],
     },
     {
@@ -1029,8 +1058,10 @@ export const explicaciones: Explicacion[] = [
             'gasto diario',
             'material concreto',
             'color o talla en la OP',
+            'material sin precio',
+            'la OP no se registra',
         ],
-        actualizada: '2026-11-26',
+        actualizada: '2026-11-30',
         bloques: [
             {
                 tipo: 'texto',
@@ -1089,6 +1120,7 @@ export const explicaciones: Explicacion[] = [
                     'Las opciones salen de los materiales activos cuyo código cuelga de la base (COM-CAP-055-…) y no están marcados como base; cada opción se muestra con su código y sus variantes (COM-CAP-055-34 · 23), que es donde vive el color o la talla.',
                     'La elección se guarda en orden_produccion_material_concreto, una fila por objetivo (producto o material producido) y línea base de su ficha, así que dos productos de la misma OP pueden gastar colores distintos de la misma familia.',
                     'El registro de la OP no se guarda sin todas las elecciones: el aviso dice qué base falta («Defina el material concreto (color o talla) de: COM-CAP-055 de …»). Un borrador guardado con «Terminar después» acepta la orden incompleta.',
+                    'Tampoco se registra si el precio con el que la orden costeó sale en cero: se mira el precio que da el método vigente del parámetro «costos_promedio» (el promedio de los cambios de precio o el último digitado), así que un material al que nunca se le digitó precio —o al que solo le digitó ceros— bloquea la orden. El aviso los lista («Estos materiales no tienen un precio registrado que la orden pueda costear: …») y el botón «Guardar» queda bloqueado con los mismos nombres. Se revisa el concreto elegido en cada línea base y, en las líneas huérfanas (sin selector), el propio material de la ficha. La base no necesita precio porque nunca se gasta: lo que se costea es el hijo.',
                     'Si la familia solo tiene un material concreto, ese se elige solo. Si no tiene ninguno, la tarjeta lo advierte: hay que crear el material con su color o talla antes de registrar la OP.',
                     'Al editar, la elección viaja con el plan de la orden: desde «En taller» queda congelada junto con los productos y las tallas, porque el kit ya salió de bodega.',
                     'Las OPs antiguas no tienen elección guardada: el kit y los costos siguen usando el material que estaba en la ficha y la elección se completa al editar la orden.',
@@ -1100,7 +1132,7 @@ export const explicaciones: Explicacion[] = [
                     'Abrir Orden de producción → Crear y seleccionar el producto (o el material procesado).',
                     'Bajar a «Material concreto de la orden» y elegir, en cada selector, el material del color o la talla que se va a usar. Una línea sin selector es huérfana: se gasta como está.',
                     'Revisar «Materiales requeridos»: el físico, el proyectado y el faltante ya corresponden al material elegido, no a la base.',
-                    'Registrar la orden. Si falta alguna elección, el formulario devuelve el aviso con las bases pendientes.',
+                    'Registrar la orden. Si falta alguna elección o algún material gastado está sin precio, el formulario devuelve el aviso con los códigos pendientes.',
                 ],
             },
         ],
@@ -1121,7 +1153,7 @@ export const explicaciones: Explicacion[] = [
             'resources/js/pages/Material/Index.vue (celdas de existencia, proyectado y gasto diario muestran «no aplica»)',
             'database/migrations/2026_11_14_110000_create_orden_produccion_material_concreto_table.php',
             'app/Models/OrdenProduccionMaterialConcreto.php (objetivo_tipo producto|material)',
-            'app/Services/MaterialConcretoOpService.php (concretosPorFamilia, validar, guardar, mapaDeOrden, resolver, materialResuelto)',
+            'app/Services/MaterialConcretoOpService.php (concretosPorFamilia, lineasDeObjetivo, validar, materialesSinPrecio, guardar, mapaDeOrden, resolver, materialResuelto)',
             'app/Services/specialfunctions_fichaproducto.php y ExcelFichasProductoService.php (la celda de material de la ficha se reanuda a su base si es hijo; un huérfano se acepta y no se crea ningún registro)',
             'app/Http/Controllers/OrdenProduccionController.php (obtenerSelects con materiales_familias; concretosDesdeRequest en store/guardarBorrador/update; necesidadMateriales resuelve el concreto)',
             'app/Services/CostoMaterialOpService.php y CostoRecepcionOpService.php (el snapshot de costos usa el id del concreto)',

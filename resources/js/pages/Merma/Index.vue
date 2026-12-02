@@ -121,12 +121,16 @@ const limpiarFiltros = () => {
 const sumarFilas = (filas: any[]) => {
     const piezas = filas.reduce((suma, m) => suma + (Number(m.cantidad) || 0), 0);
     const valor = filas.reduce((suma, m) => suma + (Number(m.costo_total_perdida) || 0), 0);
+    const valorMateriales = filas.reduce((suma, m) => suma + (Number(m.costo_material_perdida) || 0), 0);
+    const valorProceso = filas.reduce((suma, m) => suma + (Number(m.costo_proceso_perdida) || 0), 0);
     const esperadas = filas.reduce((suma, m) => suma + (Number(m.esperada) || 0), 0);
     const costoUnitario = filas.reduce((suma, m) => suma + (Number(m.costo_unitario) || 0), 0);
     return {
         filas: filas.length,
         piezas,
         valor,
+        valorMateriales,
+        valorProceso,
         costoUnitario,
         ops: new Set(filas.map((m) => m.numero_op)).size,
         porcentaje: esperadas > 0 ? (piezas / esperadas) * 100 : 0,
@@ -573,7 +577,11 @@ const breadcrumbCollapsed = ref(false);
                         <BanknotesIcon class="h-5 w-5 text-muted-foreground" />
                         {{ dinero(totales.valor) }}
                     </p>
-                    <p class="mt-1 text-xs text-muted-foreground">costo de materiales de lo no recuperable</p>
+                    <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                        <span><span class="font-medium text-foreground">Materiales</span> {{ dinero(totales.valorMateriales) }}</span>
+                        <span class="text-border">·</span>
+                        <span><span class="font-medium text-foreground">Proceso</span> {{ dinero(totales.valorProceso) }}</span>
+                    </p>
                 </div>
 
                 <div class="rounded-xl border border-border bg-card p-4 shadow-sm">

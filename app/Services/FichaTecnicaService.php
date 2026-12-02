@@ -37,9 +37,10 @@ class FichaTecnicaService
         // Promedio de los precios registrados de cada material: es el otro
         // método de costo, para que el formulario pueda mostrar los dos.
         $promedios = DB::table('material_prices')
-            ->selectRaw('material_id, AVG(precio) as promedio')
+            ->selectRaw('material_id, AVG(precio) as promedio, COUNT(*) as registros')
             ->groupBy('material_id')
-            ->pluck('promedio', 'material_id');
+            ->get()
+            ->keyBy('material_id');
 
         $materiales = Material::with(['lastPrice', 'variants'])
             ->orderBy('nombre_base')
@@ -61,7 +62,10 @@ class FichaTecnicaService
             'color' => $m->color,
             'talla_tamano' => $m->talla_tamano,
             'costo_unitario' => $m->costoUnitarioActual(),
-            'costo_unitario_promedio' => round((float) ($promedios[$m->id] ?? 0), 2),
+            'costo_unitario_promedio' => round((float) ($promedios[$m->id]->promedio ?? 0), 2),
+            // Cuántos precios se registraron: si hay más de uno, el promedio
+            // puede alejarse del último precio.
+            'precios_registrados' => (int) ($promedios[$m->id]->registros ?? 0),
             'precio_registrado' => $m->lastPrice !== null,
             'generico' => (bool) $m->generico,
             'base_id' => $bases[$m->id] ?? null,
