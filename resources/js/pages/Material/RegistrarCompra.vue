@@ -48,6 +48,7 @@ const opciones = computed<any[]>(() =>
     (props.materiales || []).map((material: any) => ({
         ...material,
         id: Number(material.id),
+        familia: familiaDe(material.codigo_material),
         name: [
             material.codigo_material,
             material.nombre_base,
@@ -55,8 +56,13 @@ const opciones = computed<any[]>(() =>
     }))
 );
 
+/** Índice id → material: la lista puede traer miles de materiales y se busca por fila. */
+const materialesPorId = computed<Map<number, any>>(
+    () => new Map(opciones.value.map((material: any): [number, any] => [material.id, material]))
+);
+
 const materialSeleccionado = (materialId: any) =>
-    opciones.value.find((material: any) => Number(material.id) === Number(materialId));
+    materialesPorId.value.get(Number(materialId));
 
 const unidad = (materialId: any): string =>
     materialSeleccionado(materialId)?.unidad_inventario || '';
@@ -201,27 +207,110 @@ const formatearPrecio = (valor: any): string => {
     });
 };
 
+/**
+ * La familia de un código: SUE-CAJ-015-41 y SUE-CAJ-015-40 son el mismo material en
+ * otra presentación, así que compran al mismo precio. Es el código sin su último
+ * tramo cuando ese tramo es un número (el consecutivo del hijo).
+ */
+const familiaDe = (codigo: any): string => {
+    const tramos = String(codigo ?? '')
+        .trim()
+        .toUpperCase()
+        .split('-')
+        .filter((tramo: string) => tramo !== '');
+
+    if (tramos.length >= 4 && /^\d+$/.test(tramos[tramos.length - 1])) {
+        return tramos.slice(0, -1).join('-');
+    }
+
+    return tramos.join('-');
+};
+
+const familiaDelMaterial = (materialId: any): string =>
+    String(materialSeleccionado(materialId)?.familia ?? '');
+
+/** Precio y fecha del último cambio registrado en un material de la lista. */
+const ultimoPrecioDe = (material: any): { precio: number; fecha: string } | null => {
+    const bruto = material?.last_purchase_price;
+    if (bruto === null || bruto === undefined || bruto === '') {
+        return null;
+    }
+
+    const numero = Number(bruto);
+    if (!Number.isFinite(numero)) {
+        return null;
+    }
+
+    return { precio: numero, fecha: String(material?.last_purchase_date ?? '') };
+};
+
+/**
+ * Precio vigente de la familia: el cambio más reciente anotado en el grupo, aunque
+ * ese concreto nunca se haya comprado. Comprar una talla ya escribe el precio en
+ * toda la familia, pero el histórico viejo puede tenerlo en un solo concreto.
+ */
+const preciosPorFamilia = computed<Map<string, { precio: number; fecha: string }>>(() => {
+    const mejor = new Map<string, { precio: number; fecha: string }>();
+
+    for (const material of opciones.value) {
+        const precio = ultimoPrecioDe(material);
+        if (precio === null) {
+            continue;
+        }
+
+        const actual = mejor.get(material.familia);
+        if (!actual || precio.fecha > actual.fecha) {
+            mejor.set(material.familia, precio);
+        }
+    }
+
+    return mejor;
+});
+
 const ultimoPrecio = (materialId: any): number | null => {
-    const mat = materialSeleccionado(materialId);
-    if (!mat) {
+    const familia = familiaDelMaterial(materialId);
+
+    if (!familia) {
         return null;
     }
 
-    const precio = mat.last_purchase_price;
-    if (precio === null || precio === undefined || precio === '') {
-        return null;
+    return preciosPorFamilia.value.get(familia)?.precio ?? null;
+};
+
+/**
+ * Las otras filas de la lista que compran con esta: mismo precio porque son de la
+ * misma base. Se comparan por el objeto de la fila, no por el material, para que dos
+ * filas del mismo material también queden sincronizadas.
+ */
+const hermanasDe = (fila: any): any[] => {
+    const familia = familiaDelMaterial(fila.material_id);
+
+    if (!familia) {
+        return [];
     }
 
-    const numero = Number(precio);
+    return form.materiales.filter(
+        (otra: any) => otra !== fila && otra.material_id && familiaDelMaterial(otra.material_id) === familia
+    );
+};
 
-    return Number.isFinite(numero) ? numero : null;
+/**
+ * Escribe el precio en la fila y en sus hermanas: la familia paga un solo precio,
+ * así que no puede quedar distinto entre dos tallas de la misma base.
+ */
+const fijarPrecio = (fila: any, precio: number | '', texto: string) => {
+    const filas = [fila, ...hermanasDe(fila)];
+
+    for (const destino of filas) {
+        destino.precio = precio;
+        destino.precio_texto = texto;
+    }
 };
 
 const alEscribirPrecio = (fila: any, texto: any) => {
     const partes = interpretarPrecio(texto);
 
-    fila.precio_texto = enmascararPrecio(partes);
-    fila.precio = partesANumero(partes);
+    fijarPrecio(fila, partesANumero(partes), enmascararPrecio(partes));
 };
 
 /**
@@ -234,11 +323,15 @@ const alPerderFocoPrecio = (fila: any) => {
 
     const partes = interpretarPrecio(fila.precio_texto);
 
-    fila.precio_texto = enmascararPrecio({
-        entero: partes.entero,
-        decimal: partes.decimal ? partes.decimal.padEnd(2, '0') : '',
-        decimalPendiente: false,
-    });
+    fijarPrecio(
+        fila,
+        fila.precio,
+        enmascararPrecio({
+            entero: partes.entero,
+            decimal: partes.decimal ? partes.decimal.padEnd(2, '0') : '',
+            decimalPendiente: false,
+        })
+    );
 };
 
 const alCambiarMaterial = (fila: any, opcionSeleccionada?: any) => {
@@ -251,11 +344,34 @@ const alCambiarMaterial = (fila: any, opcionSeleccionada?: any) => {
         fila.cantidad = String(mat.ultima_compra_cantidad);
     }
 
-    // El precio se sugiere con el último registrado del material.
-    const precioSugerido = ultimoPrecio(fila.material_id);
-    fila.precio = precioSugerido ?? '';
-    fila.precio_texto = precioSugerido !== null ? formatearPrecio(precioSugerido) : '';
+    // El precio se sugiere con el último registrado en la familia. Si una hermana ya
+    // lo lleva escrito en la lista, ese manda: es el precio de compra de hoy.
+    const escrita = hermanasDe(fila).find(
+        (hermana: any) => hermana.precio !== '' && hermana.precio !== null && hermana.precio !== undefined
+    );
+    const precioSugerido = escrita
+        ? Number(escrita.precio)
+        : ultimoPrecio(mat.id) ?? null;
+
+    fijarPrecio(fila, precioSugerido ?? '', precioSugerido !== null ? formatearPrecio(precioSugerido) : '');
 };
+
+/**
+ * Qué decir en el campo de precio de cada fila: la familia a la que pertenece y con
+ * qué otras filas de la lista comparte el precio que se escriba.
+ */
+const avisosPrecio = computed(() =>
+    form.materiales.map((fila: any) => ({
+        familia: familiaDelMaterial(fila.material_id),
+        hermanas: [
+            ...new Set(
+                hermanasDe(fila)
+                    .map((hermana: any) => String(materialSeleccionado(hermana.material_id)?.codigo_material ?? '').trim())
+                    .filter((codigo: string) => codigo !== '')
+            ),
+        ] as string[],
+    }))
+);
 
 const aplicarSugerencia = (fila: any) => {
     const mat = materialSeleccionado(fila.material_id);
@@ -469,7 +585,7 @@ const guardar = () => {
 
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <p class="text-xs text-gray-500 dark:text-gray-400">
-                        Las cantidades se suman a la existencia actual y el precio queda como el último precio del material.
+                        Las cantidades se suman a la existencia actual y el precio queda como el último precio de la familia: los hijos de una misma base compran al mismo precio.
                     </p>
                     <SecondaryButton type="button" class="text-xs" @click="agregarFila">
                         + Agregar material
@@ -605,7 +721,21 @@ const guardar = () => {
                                             v-if="ultimoPrecio(fila.material_id) !== null"
                                             class="mt-1 text-[11px] text-gray-500 dark:text-gray-400"
                                         >
-                                            Último precio: <b>{{ formatearPrecio(ultimoPrecio(fila.material_id)) }}</b>
+                                            Último precio{{ avisosPrecio[indice]?.familia ? ' de la familia' : '' }}:
+                                            <b>{{ formatearPrecio(ultimoPrecio(fila.material_id)) }}</b>
+                                        </div>
+
+                                        <div
+                                            v-if="avisosPrecio[indice]?.hermanas.length"
+                                            class="mt-1 text-[11px] text-amber-700 dark:text-amber-400"
+                                        >
+                                            Se comparte con {{ avisosPrecio[indice].hermanas.join(', ') }}
+                                        </div>
+                                        <div
+                                            v-else-if="avisosPrecio[indice]?.familia"
+                                            class="mt-1 text-[11px] text-gray-400 dark:text-gray-500"
+                                        >
+                                            Es el precio de {{ avisosPrecio[indice].familia }} y sus hermanos
                                         </div>
                                     </td>
                                     <td class="px-3 py-2 text-right align-top">

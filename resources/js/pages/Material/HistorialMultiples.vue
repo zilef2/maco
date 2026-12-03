@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GraficaPreciosMini from '@/pages/Material/GraficaPreciosMini.vue';
 import Modal from '@/components/Modal.vue';
 import SecondaryButton from '@/components/SecondaryButton.vue';
 import { formatDate } from '@/global.ts';
@@ -20,6 +21,7 @@ type HistorialCarga = {
     loading: boolean;
     error: string;
     movimientos: any[];
+    precios: any[];
 };
 
 const state = reactive({
@@ -32,6 +34,7 @@ const cargarHistoriales = async () => {
         loading: true,
         error: '',
         movimientos: [],
+        precios: [],
     }));
 
     await Promise.all(
@@ -40,6 +43,7 @@ const cargarHistoriales = async () => {
                 const response = await axios.get(route('Material.movimientos', h.material.id));
                 const res = response.data?.movimientos;
                 h.movimientos = Array.isArray(res) ? res : (res?.data ?? []);
+                h.precios = Array.isArray(response.data?.precios) ? response.data.precios : [];
             } catch {
                 h.error = 'No fue posible cargar el historial.';
             } finally {
@@ -92,6 +96,8 @@ watch(
                                 </p>
                             </div>
                         </div>
+
+                        <GraficaPreciosMini v-if="!h.loading && !h.error" :precios="h.precios" class="mb-3" />
 
                         <div v-if="h.loading" class="py-8 text-center text-gray-500 dark:text-gray-400 text-sm">
                             Cargando histórico...

@@ -68,7 +68,7 @@ class CostoRecepcionOpService
         $unitarios = [];
         foreach ($this->costosMateriales->materialesObjetivo($op) as $material) {
             $unitarios[(int) $material->id] = $this->costoUnitarioFicha(
-                $material->fichaTecnica->first(),
+                $material->fichaAplicable(),
                 $precios,
                 $concretos,
                 OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,

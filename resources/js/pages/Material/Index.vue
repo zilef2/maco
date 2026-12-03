@@ -168,21 +168,44 @@ const obtenerFiltrosGuardados = () => {
 
 const filtrosGuardados = typeof window !== 'undefined' ? obtenerFiltrosGuardados() : null;
 
+/** Búsqueda global de la barra: código, material, categoría, proveedor… */
 const busqueda = ref(filtrosGuardados?.busqueda ?? '');
-const categoriaFiltro = ref<string | 'todos'>(filtrosGuardados?.categoriaFiltro ?? 'todos');
-const proveedorFiltro = ref<number | 'todos'>(filtrosGuardados?.proveedorFiltro ?? 'todos');
-const estadoFiltro = ref<string | 'todos'>(filtrosGuardados?.estadoFiltro ?? 'Activo');
-const unidadFiltro = ref<string | 'todos'>(filtrosGuardados?.unidadFiltro ?? 'todos');
-const varianteFiltro = ref<string | 'todos'>(filtrosGuardados?.varianteFiltro ?? 'todos');
-const precioFiltro = ref<string | 'sin_precio' | 'con_precio'>(filtrosGuardados?.precioFiltro ?? 'todos');
-const genericoFiltro = ref(Boolean(filtrosGuardados?.genericoFiltro ?? false));
-const procesadoFiltro = ref<'todos' | 'si' | 'no'>(filtrosGuardados?.procesadoFiltro ?? 'todos');
-const opFiltro = ref(filtrosGuardados?.opFiltro ?? 'todos');
-const boolFiltros = reactive<Record<string, '' | '1' | '0'>>({
-    maneja_color: filtrosGuardados?.boolFiltros?.maneja_color ?? '',
-    maneja_talla: filtrosGuardados?.boolFiltros?.maneja_talla ?? '',
-    maneja_otra_variante: filtrosGuardados?.boolFiltros?.maneja_otra_variante ?? '',
+
+/* --------------------------------------------------------------------------
+ * Filtros por columna. Cada columna tiene el suyo en su propia cabecera; los
+ * de texto y los numéricos se guardan por clave de columna para que la
+ * cabecera se pinte en un solo bucle.
+ * ------------------------------------------------------------------------ */
+
+/** Filtros de texto, por clave de columna. */
+const textoFiltros = reactive<Record<string, string>>({
+    codigo_material: filtrosGuardados?.textoFiltros?.codigo_material ?? '',
+    material: filtrosGuardados?.textoFiltros?.material ?? '',
+    modelo_diseno_acabado: filtrosGuardados?.textoFiltros?.modelo_diseno_acabado ?? '',
 });
+
+/** Mínimos numéricos, por clave de columna. El vacío significa «sin filtro». */
+const numeroFiltros = reactive<Record<string, string>>({
+    existencia_actual: filtrosGuardados?.numeroFiltros?.existencia_actual ?? '',
+    proyeccion: filtrosGuardados?.numeroFiltros?.proyeccion ?? '',
+    gasto_diario: filtrosGuardados?.numeroFiltros?.gasto_diario ?? '',
+});
+
+/** Estado: A de ambos, 🟢 activos, 🔴 inactivos. */
+const estadoFiltro = ref<string | 'todos'>(filtrosGuardados?.estadoFiltro ?? 'Activo');
+/** Procesado: A de ambos, ⚙️ procesados, ⬜ sin procesar. */
+const procesadoFiltro = ref<'todos' | 'si' | 'no'>(filtrosGuardados?.procesadoFiltro ?? 'todos');
+/** Último precio: A de ambos, 💰 con precio, ∅ sin precio. */
+const precioFiltro = ref<string | 'sin_precio' | 'con_precio'>(filtrosGuardados?.precioFiltro ?? 'todos');
+/** Qué variante maneja: todos, color, talla u otra. */
+const variantesFiltro = ref<string>(filtrosGuardados?.variantesFiltro ?? 'todos');
+const proveedorFiltro = ref<number | 'todos'>(filtrosGuardados?.proveedorFiltro ?? 'todos');
+const unidadFiltro = ref<string | 'todos'>(filtrosGuardados?.unidadFiltro ?? 'todos');
+/** Solo materiales base (el genérico de la familia), en la cabecera de Material. */
+const genericoFiltro = ref(Boolean(filtrosGuardados?.genericoFiltro ?? false));
+
+/** El único filtro que sigue en la barra junto a la búsqueda. */
+const opFiltro = ref(filtrosGuardados?.opFiltro ?? 'todos');
 const sortKey = ref(filtrosGuardados?.sortKey ?? 'updated_at');
 const sortDir = ref<'asc' | 'desc'>(filtrosGuardados?.sortDir ?? 'desc');
 const porPagina = ref<number>(filtrosGuardados?.porPagina ?? (props.perPage ?? 10));
@@ -323,20 +346,41 @@ const preparadas = computed(() =>
     }),
 );
 
+/**
+ * Solo la búsqueda global. Los filtros de columna se aplican después, para que
+ * los conteos de cada cabecera se calculen sobre lo que dejó la búsqueda.
+ */
 const baseFiltrada = computed(() =>
     preparadas.value.filter((m: any) => {
         if (busqueda.value.trim() && !m._busqueda.includes(normalizar(busqueda.value))) {
             return false;
         }
-        if (categoriaFiltro.value !== 'todos' && normalizar(m.categoria) !== normalizar(categoriaFiltro.value)) {
-            return false;
-        }
-        if (proveedorFiltro.value !== 'todos' && Number(m.proveedor_habitual) !== Number(proveedorFiltro.value)) {
-            return false;
-        }
         return true;
     }),
 );
+
+/** `true` cuando el texto digitado aparece en alguno de los campos de la columna. */
+const coincideTexto = (filtro: string, ...campos: any[]): boolean => {
+    const aguja = normalizar(filtro);
+    if (aguja === '') return true;
+    return campos.some((campo) => normalizar(campo).includes(aguja));
+};
+
+/** Compara un número contra el mínimo digitado; vacío = sin filtro. */
+const cumpleMinimo = (minimo: string, valor: any): boolean => {
+    if (String(minimo ?? '').trim() === '') return true;
+    if (valor === null || valor === undefined || valor === '') return false;
+    return Number(valor) >= Number(minimo);
+};
+
+/** Lo que maneja el material según sus flags de variante. */
+const variantesDe = (m: any): string[] => {
+    const manejadas: string[] = [];
+    if (Number(!!m?.maneja_color)) manejadas.push('color');
+    if (Number(!!m?.maneja_talla)) manejadas.push('talla');
+    if (Number(!!m?.maneja_otra_variante)) manejadas.push('otra');
+    return manejadas;
+};
 
 const opcionesDe = (campo: string): Array<{ value: string; count: number }> => {
     const grupos = new Map<string, { value: string; count: number }>();
@@ -354,9 +398,7 @@ const opcionesDe = (campo: string): Array<{ value: string; count: number }> => {
     return Array.from(grupos.values()).sort((a, b) => a.value.localeCompare(b.value, 'es'));
 };
 
-const categoriasDisponibles = computed(() => opcionesDe('categoria'));
 const unidadesDisponibles = computed(() => opcionesDe('unidad_inventario'));
-const variantesDisponibles = computed(() => opcionesDe('modelo_diseno_acabado'));
 
 const estadosDisponibles = computed(() => {
     const conteos: Record<EstadoMaterial, number> = { Activo: 0, Inactivo: 0 };
@@ -370,49 +412,51 @@ const estadosDisponibles = computed(() => {
     }));
 });
 
-// Filtro de estado como botón de sí/no/ambos.
-const opcionesEstado = computed(() => [
-    { value: 'todos', label: 'Ambos', count: baseFiltrada.value.length },
-    ...estadosDisponibles.value.map((estado) => ({
-        value: estado.value,
-        label: estado.value === 'Activo' ? 'Activos' : 'Inactivos',
-        count: estado.count,
-    })),
-]);
+/* --------------------------------------------------------------------------
+ * Filtros compactos de columna.
+ * Estado y procesado van como tres botones pegados (ambos · emoji sí · emoji
+ * no) en vez de un select: ocupan ~90px en la cabecera y se aplican de un clic.
+ * ------------------------------------------------------------------------ */
 
-/** Opciones de un filtro de dos valores, con el conteo sobre lo ya filtrado. */
-const opcionesSiNo = (
-    etiquetaSi: string,
-    etiquetaNo: string,
-    cumple: (m: any) => boolean,
-) => {
+type OpcionCompacta = { value: string; label: string; count?: number; title?: string };
+
+/** Conteo de activos/inactivos sobre lo que ya dejó la búsqueda. */
+const opcionesEstado = computed<OpcionCompacta[]>(() => {
     const total = baseFiltrada.value.length;
-    const si = baseFiltrada.value.filter(cumple).length;
+    const activos = estadosDisponibles.value.find((e) => e.value === 'Activo')?.count ?? 0;
 
     return [
-        { value: 'todos', label: 'Ambos', count: total },
-        { value: 'si', label: etiquetaSi, count: si },
-        { value: 'no', label: etiquetaNo, count: total - si },
+        { value: 'todos', label: 'A', count: total, title: `Ambos estados (${total})` },
+        { value: 'Activo', label: '🟢', count: activos, title: `Solo activos (${activos})` },
+        { value: 'Inactivo', label: '🔴', count: total - activos, title: `Solo inactivos (${total - activos})` },
     ];
-};
+});
 
-/** Grupos de botones tipo segmento: siempre a la vista, con su conteo. */
-const segmentosFiltros = computed(() => [
-    {
-        etiqueta: 'Estado',
-        ariaLabel: 'Filtrar materiales por estado',
-        activo: estadoFiltro.value,
-        opciones: opcionesEstado.value,
-        aplicar: (valor: string) => { estadoFiltro.value = valor; },
-    },
-    {
-        etiqueta: 'Procesado',
-        ariaLabel: 'Filtrar materiales por si son procesados',
-        activo: procesadoFiltro.value,
-        opciones: opcionesSiNo('Procesados', 'No procesados', (m: any) => estaProcesado(m.material_procesado)),
-        aplicar: (valor: string) => { procesadoFiltro.value = valor as any; },
-    },
-]);
+/** Procesado: ambos · ⚙️ procesados · ⬜ sin procesar. */
+const opcionesProcesado = computed<OpcionCompacta[]>(() => {
+    const total = baseFiltrada.value.length;
+    const procesados = baseFiltrada.value.filter((m: any) => estaProcesado(m.material_procesado)).length;
+
+    return [
+        { value: 'todos', label: 'A', count: total, title: `Ambos (${total})` },
+        { value: 'si', label: '⚙️', count: procesados, title: `Solo procesados (${procesados})` },
+        { value: 'no', label: '⬜', count: total - procesados, title: `Solo sin procesar (${total - procesados})` },
+    ];
+});
+
+/** Precio: ambos · 💰 con precio · ∅ sin precio. */
+const opcionesPrecio = computed<OpcionCompacta[]>(() => {
+    const total = baseFiltrada.value.length;
+    const conPrecio = baseFiltrada.value.filter(
+        (m: any) => m.last_purchase_price !== null && m.last_purchase_price !== undefined,
+    ).length;
+
+    return [
+        { value: 'todos', label: 'A', count: total, title: `Ambos (${total})` },
+        { value: 'con_precio', label: '💰', count: conPrecio, title: `Con precio (${conPrecio})` },
+        { value: 'sin_precio', label: '∅', count: total - conPrecio, title: `Sin precio (${total - conPrecio})` },
+    ];
+});
 
 /** Cuántos materiales de lo ya filtrado exige cada OP abierta. */
 const conteoOp = computed(() => {
@@ -456,44 +500,35 @@ const proveedoresDisponibles = computed(() => {
 
 const filtradas = computed(() =>
     baseFiltrada.value.filter((m: any) => {
-        if (estadoFiltro.value !== 'todos' && m._estado !== estadoFiltro.value) {
-            return false;
-        }
-        if (unidadFiltro.value !== 'todos' && normalizar(m.unidad_inventario) !== normalizar(unidadFiltro.value)) {
-            return false;
-        }
-        if (varianteFiltro.value !== 'todos' && normalizar(m.modelo_diseno_acabado || m.variante_atributo_sugerido) !== normalizar(varianteFiltro.value)) {
-            return false;
-        }
-        // Filtro por precio
-        if (precioFiltro.value === 'sin_precio' && m.last_purchase_price !== null && m.last_purchase_price !== undefined) {
-            return false;
-        }
-        if (precioFiltro.value === 'con_precio' && (m.last_purchase_price === null || m.last_purchase_price === undefined)) {
-            return false;
-        }
-        // Filtro solo genéricos
-        if (genericoFiltro.value && !esGenerico(m.generico)) {
-            return false;
-        }
-        if (procesadoFiltro.value !== 'todos' && estaProcesado(m.material_procesado) !== (procesadoFiltro.value === 'si')) {
-            return false;
-        }
-        if (opFiltro.value === 'abierta' && !enOpAbierta(m)) {
-            return false;
-        }
-        if (opFiltro.value === 'sin' && enOpAbierta(m)) {
-            return false;
-        }
-        if (opFiltro.value.startsWith('op:') && !opsDe(m).includes(Number(opFiltro.value.slice(3)))) {
-            return false;
-        }
-        for (const campo of Object.keys(boolFiltros)) {
-            const activo = boolFiltros[campo];
-            if (activo !== '' && Number(!!m[campo]) !== Number(activo)) {
-                return false;
-            }
-        }
+        // Código
+        if (!coincideTexto(textoFiltros.codigo_material, m.codigo_material)) return false;
+        // Material (nombre + categoría, que se muestra como subtítulo)
+        if (!coincideTexto(textoFiltros.material, m.nombre_material, m.nombre_base, m.categoria)) return false;
+        // Modelo - diseño - acabado
+        if (!coincideTexto(textoFiltros.modelo_diseno_acabado, m.modelo_diseno_acabado, m.variante_atributo_sugerido)) return false;
+        // Estado
+        if (estadoFiltro.value !== 'todos' && m._estado !== estadoFiltro.value) return false;
+        // Último precio
+        if (precioFiltro.value === 'sin_precio' && m.last_purchase_price !== null && m.last_purchase_price !== undefined) return false;
+        if (precioFiltro.value === 'con_precio' && (m.last_purchase_price === null || m.last_purchase_price === undefined)) return false;
+        // Existencia, proyectado y gasto diario: mínimos numéricos
+        if (!cumpleMinimo(numeroFiltros.existencia_actual, m._esGenerico ? null : m.existencia_actual)) return false;
+        if (!cumpleMinimo(numeroFiltros.proyeccion, m._esGenerico ? null : m._proyeccion)) return false;
+        if (!cumpleMinimo(numeroFiltros.gasto_diario, m._esGenerico ? null : m.gasto_diario)) return false;
+        // Procesado
+        if (procesadoFiltro.value !== 'todos' && estaProcesado(m.material_procesado) !== (procesadoFiltro.value === 'si')) return false;
+        // Proveedor
+        if (proveedorFiltro.value !== 'todos' && Number(m.proveedor_habitual) !== Number(proveedorFiltro.value)) return false;
+        // Variantes que maneja
+        if (variantesFiltro.value !== 'todos' && !variantesDe(m).includes(variantesFiltro.value)) return false;
+        // Solo bases
+        if (genericoFiltro.value && !esGenerico(m.generico)) return false;
+        // Unidad de inventario
+        if (unidadFiltro.value !== 'todos' && normalizar(m.unidad_inventario) !== normalizar(unidadFiltro.value)) return false;
+        // OP: el único criterio de la barra que no es una columna
+        if (opFiltro.value === 'abierta' && !enOpAbierta(m)) return false;
+        if (opFiltro.value === 'sin' && enOpAbierta(m)) return false;
+        if (opFiltro.value.startsWith('op:') && !opsDe(m).includes(Number(opFiltro.value.slice(3)))) return false;
         return true;
     }),
 );
@@ -588,34 +623,22 @@ const indicador = (key: string) => (sortKey.value === key ? sortDir.value : null
 const ariaSort = (key: string): 'ascending' | 'descending' | 'none' =>
     sortKey.value !== key ? 'none' : sortDir.value === 'asc' ? 'ascending' : 'descending';
 
-const filtrosBarra = computed(
+const filtrosActivos = computed(
     () =>
         (busqueda.value.trim() !== '' ? 1 : 0) +
-        (categoriaFiltro.value !== 'todos' ? 1 : 0) +
-        (proveedorFiltro.value !== 'todos' ? 1 : 0) +
+        Object.values(textoFiltros).filter((v) => v.trim() !== '').length +
+        Object.values(numeroFiltros).filter((v) => String(v).trim() !== '').length +
         (precioFiltro.value !== 'todos' ? 1 : 0) +
         (genericoFiltro.value ? 1 : 0) +
         (estadoFiltro.value !== 'Activo' ? 1 : 0) +
         (procesadoFiltro.value !== 'todos' ? 1 : 0) +
+        (proveedorFiltro.value !== 'todos' ? 1 : 0) +
+        (variantesFiltro.value !== 'todos' ? 1 : 0) +
+        (unidadFiltro.value !== 'todos' ? 1 : 0) +
         (opFiltro.value !== 'todos' ? 1 : 0),
 );
 
-const filtrosDropdown = computed(
-    () =>
-        (unidadFiltro.value !== 'todos' ? 1 : 0) +
-        (varianteFiltro.value !== 'todos' ? 1 : 0) +
-        Object.values(boolFiltros).filter((v) => v !== '').length,
-);
-
-const hayFiltros = computed(() => filtrosBarra.value + filtrosDropdown.value > 0);
-
-// Contar materiales con y sin precio
-const materialesConPrecio = computed(() => {
-    return filas.value.filter((m: any) => m.last_purchase_price !== null && m.last_purchase_price !== undefined).length;
-});
-const materialesSinPrecio = computed(() => {
-    return filas.value.filter((m: any) => m.last_purchase_price === null || m.last_purchase_price === undefined).length;
-});
+const hayFiltros = computed(() => filtrosActivos.value > 0);
 
 // Previsión: materiales cuyo stock alcanza para menos de los días del parámetro.
 const diasPrevision = computed(() => Number(props.prevision?.dias_prevision ?? 2));
@@ -639,16 +662,16 @@ const guardarFiltrosStorage = () => {
             'filtros_material',
             JSON.stringify({
                 busqueda: busqueda.value,
-                categoriaFiltro: categoriaFiltro.value,
-                proveedorFiltro: proveedorFiltro.value,
+                textoFiltros: { ...textoFiltros },
+                numeroFiltros: { ...numeroFiltros },
                 estadoFiltro: estadoFiltro.value,
-                unidadFiltro: unidadFiltro.value,
-                varianteFiltro: varianteFiltro.value,
+                procesadoFiltro: procesadoFiltro.value,
                 precioFiltro: precioFiltro.value,
                 genericoFiltro: genericoFiltro.value,
-                procesadoFiltro: procesadoFiltro.value,
+                unidadFiltro: unidadFiltro.value,
+                proveedorFiltro: proveedorFiltro.value,
+                variantesFiltro: variantesFiltro.value,
                 opFiltro: opFiltro.value,
-                boolFiltros: { ...boolFiltros },
                 sortKey: sortKey.value,
                 sortDir: sortDir.value,
                 porPagina: porPagina.value,
@@ -659,30 +682,31 @@ const guardarFiltrosStorage = () => {
 
 const limpiarFiltros = () => {
     busqueda.value = '';
-    categoriaFiltro.value = 'todos';
-    proveedorFiltro.value = 'todos';
+    Object.keys(textoFiltros).forEach((campo) => (textoFiltros[campo] = ''));
+    Object.keys(numeroFiltros).forEach((campo) => (numeroFiltros[campo] = ''));
     estadoFiltro.value = 'Activo';
-    unidadFiltro.value = 'todos';
-    varianteFiltro.value = 'todos';
+    procesadoFiltro.value = 'todos';
     precioFiltro.value = 'todos';
     genericoFiltro.value = false;
-    procesadoFiltro.value = 'todos';
+    unidadFiltro.value = 'todos';
+    proveedorFiltro.value = 'todos';
+    variantesFiltro.value = 'todos';
     opFiltro.value = 'todos';
-    Object.keys(boolFiltros).forEach((campo) => (boolFiltros[campo] = ''));
     guardarFiltrosStorage();
 };
 
 watch(
     [
         busqueda,
-        categoriaFiltro,
-        proveedorFiltro,
+        textoFiltros,
+        numeroFiltros,
         estadoFiltro,
-        unidadFiltro,
-        varianteFiltro,
+        procesadoFiltro,
         precioFiltro,
         genericoFiltro,
-        procesadoFiltro,
+        unidadFiltro,
+        proveedorFiltro,
+        variantesFiltro,
         opFiltro,
         porPagina,
         sortKey,
@@ -693,10 +717,6 @@ watch(
         guardarFiltrosStorage();
     },
 );
-watch(boolFiltros, () => {
-    pagina.value = 1;
-    guardarFiltrosStorage();
-});
 
 watch(paginas, (n) => {
     if (pagina.value > n) pagina.value = n;
@@ -704,46 +724,115 @@ watch(paginas, (n) => {
 
 /* ------------------------------- Estilos -------------------------------- */
 
-const chipClass = (activo: boolean) => [
-    'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-    activo
-        ? 'border-foreground/15 bg-foreground text-background shadow-sm'
-        : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground',
-];
+/* --------------------------------------------------------------------------
+ * Filtros dentro de la cabecera: alturas fijas y tipografía pequeña para que
+ * cada columna conserve su ancho y la fila de títulos siga legible.
+ * ------------------------------------------------------------------------ */
 
+/** Caja de texto del filtro de columna. */
+const filtroInputClass =
+    'h-7 w-full min-w-0 rounded border border-input/70 bg-background px-1.5 text-[11px] font-normal normal-case tracking-normal text-foreground placeholder:text-muted-foreground/70 focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring/40';
+
+/** Un segmento (A · 🟢 · 🔴) de los filtros de dos valores. */
 const segmentoClass = (activo: boolean) => [
-    'whitespace-nowrap border-l border-border px-2.5 text-[11px] font-medium transition first:border-l-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+    'inline-flex h-7 min-w-0 flex-1 items-center justify-center gap-0.5 px-1 text-[11px] leading-none transition first:rounded-l last:rounded-r border-l border-border/70 first:border-l-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
     activo
-        ? 'bg-foreground text-background shadow-sm'
+        ? 'bg-foreground text-background'
         : 'text-muted-foreground hover:bg-muted hover:text-foreground',
 ];
 
-/**
- * El estado no necesita columna: es un punto de color al lado del código. Color y
- * talla van fusionados (una sola columna con sus dos filas de chips) y las
- * observaciones se leen en un modal desde el botón de la fila, para dejarle todo
- * el ancho posible al nombre del material.
- */
-const columnas = [
-    { key: 'codigo_material', label: 'Código', sortable: true, align: 'left', headerClass: 'w-[104px]', cellClass: 'w-[104px]' },
-    { key: 'material', label: 'Material', sortable: true, align: 'left', headerClass: 'min-w-[300px]', cellClass: 'min-w-[300px]' },
-    { key: 'modelo_diseno_acabado', label: 'Modelo - diseño - acabado', sortable: true, align: 'left', headerClass: 'hidden min-w-[130px] xl:table-cell', cellClass: 'hidden min-w-[130px] xl:table-cell' },
-    { key: 'last_purchase_price', label: 'Último precio', sortable: true, align: 'right', headerClass: 'min-w-[140px]', cellClass: 'min-w-[140px]' },
-    { key: 'existencia_actual', label: 'Existencia', sortable: true, align: 'right', headerClass: 'w-[120px]', cellClass: 'w-[120px]' },
-    { key: 'proyeccion', label: 'Proyectado', sortable: true, align: 'right', headerClass: 'w-[130px]', cellClass: 'w-[130px]' },
-    { key: 'gasto_diario', label: 'Gasto diario', sortable: true, align: 'right', headerClass: 'w-[130px]', cellClass: 'w-[130px]' },
-    { key: 'material_procesado', label: 'Procesado', sortable: true, align: 'left', headerClass: 'min-w-[110px]', cellClass: 'min-w-[110px]' },
-    { key: 'proveedor', label: 'Proveedor', sortable: true, align: 'left', headerClass: 'hidden min-w-[140px] md:table-cell', cellClass: 'hidden min-w-[140px] md:table-cell' },
+/** Contenedor de un grupo de segmentos. */
+const segmentoGrupoClass =
+    'inline-flex h-7 w-full items-stretch overflow-hidden rounded border border-input/70 bg-background shadow-xs';
 
-    { key: 'color_talla', label: 'Color / talla', sortable: false, align: 'left', headerClass: 'hidden min-w-[190px] xl:table-cell', cellClass: 'hidden min-w-[190px] xl:table-cell' },
-] as const;
+/** Aplica un valor a un filtro de columna de texto, recortado. */
+const aplicarTexto = (clave: string, valor: string) => {
+    textoFiltros[clave] = valor;
+};
+
+/** Deja solo números y un único separador decimal en los filtros numéricos. */
+const aplicarNumero = (clave: string, evento: Event) => {
+    const input = evento.target as HTMLInputElement;
+    const soloDigitos = input.value.replace(/[^\d.,]/g, '').replace(/,/g, '.');
+    const punto = soloDigitos.indexOf('.');
+    const limpio =
+        punto === -1
+            ? soloDigitos
+            : soloDigitos.slice(0, punto + 1) + soloDigitos.slice(punto + 1).replace(/\./g, '');
+    input.value = limpio;
+    numeroFiltros[clave] = limpio;
+};
+
+
+/** Qué control lleva cada columna en su cabecera. */
+type FiltroColumna =
+    | { tipo: 'texto'; clave: string; placeholder: string }
+    | { tipo: 'codigo' }
+    | { tipo: 'material' }
+    | { tipo: 'existencia' }
+    | { tipo: 'numero'; clave: string; placeholder: string }
+    | { tipo: 'procesado' }
+    | { tipo: 'precio' }
+    | { tipo: 'variante' }
+    | { tipo: 'proveedor' };
+
+const columnas: Array<{
+    key: string;
+    label: string;
+    sortable: boolean;
+    align: 'left' | 'right';
+    headerClass: string;
+    filtro: FiltroColumna;
+}> = [
+    { key: 'codigo_material', label: 'Código', sortable: true, align: 'left', headerClass: 'w-[118px]', filtro: { tipo: 'codigo' } },
+    { key: 'material', label: 'Material', sortable: true, align: 'left', headerClass: 'min-w-[340px]', filtro: { tipo: 'material' } },
+    { key: 'modelo_diseno_acabado', label: 'Modelo - diseño - acabado', sortable: true, align: 'left', headerClass: 'min-w-[150px]', filtro: { tipo: 'texto', clave: 'modelo_diseno_acabado', placeholder: 'Modelo…' } },
+    { key: 'last_purchase_price', label: 'Último precio', sortable: true, align: 'right', headerClass: 'min-w-[132px]', filtro: { tipo: 'precio' } },
+    { key: 'existencia_actual', label: 'Existencia', sortable: true, align: 'right', headerClass: 'min-w-[150px]', filtro: { tipo: 'existencia' } },
+    { key: 'proyeccion', label: 'Proyectado', sortable: true, align: 'right', headerClass: 'w-[104px]', filtro: { tipo: 'numero', clave: 'proyeccion', placeholder: 'mín.' } },
+    { key: 'gasto_diario', label: 'Gasto diario', sortable: true, align: 'right', headerClass: 'w-[104px]', filtro: { tipo: 'numero', clave: 'gasto_diario', placeholder: 'mín.' } },
+    { key: 'material_procesado', label: 'Procesado', sortable: true, align: 'left', headerClass: 'w-[104px]', filtro: { tipo: 'procesado' } },
+    { key: 'proveedor', label: 'Proveedor', sortable: true, align: 'left', headerClass: 'min-w-[160px]', filtro: { tipo: 'proveedor' } },
+    { key: 'color_talla', label: 'Color / talla', sortable: false, align: 'left', headerClass: 'min-w-[200px]', filtro: { tipo: 'variante' } },
+];
+
+/** Marca la cabecera cuando su propio filtro está restringiendo la lista. */
+const columnaFiltrada = (col: { key: string; filtro: FiltroColumna }): boolean => {
+    switch (col.filtro.tipo) {
+        case 'codigo':
+            return textoFiltros.codigo_material.trim() !== '' || estadoFiltro.value !== 'Activo';
+        case 'material':
+            return textoFiltros.material.trim() !== '' || genericoFiltro.value;
+        case 'texto':
+            return (textoFiltros[col.filtro.clave] ?? '').trim() !== '';
+        case 'numero':
+            return String(numeroFiltros[col.filtro.clave] ?? '').trim() !== '';
+        case 'existencia':
+            return String(numeroFiltros.existencia_actual ?? '').trim() !== '' || unidadFiltro.value !== 'todos';
+        case 'precio':
+            return precioFiltro.value !== 'todos';
+        case 'procesado':
+            return procesadoFiltro.value !== 'todos';
+        case 'proveedor':
+            return proveedorFiltro.value !== 'todos';
+        case 'variante':
+            return variantesFiltro.value !== 'todos';
+        default:
+            return false;
+    }
+};
 
 const selectClass = 'h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/30';
 
-const opcionesBooleano = [
-    { value: '', label: 'Todos' },
-    { value: '1', label: 'Sí' },
-    { value: '0', label: 'No' },
+/** Select compacto para los filtros de cabecera. */
+const selectFiltroClass =
+    'h-7 w-full min-w-0 rounded border border-input/70 bg-background px-1 text-[11px] font-normal normal-case tracking-normal text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring/40';
+
+const opcionesVariante = [
+    { value: 'todos', label: 'Todas' },
+    { value: 'color', label: 'Color' },
+    { value: 'talla', label: 'Talla' },
+    { value: 'otra', label: 'Otra' },
 ];
 
 /* ------------------------------- Acciones ------------------------------- */
@@ -1089,204 +1178,57 @@ const breadcrumbCollapsed = ref(false);
 
             <!-- Superficie principal: barra de filtros + tabla + paginación -->
             <div class="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
-                <!-- Barra de filtros: fila 1 los criterios a la vista, fila 2 las listas -->
-                <div class="flex flex-col gap-2.5 border-b border-border p-3">
-                    <div class="flex flex-wrap items-center gap-2">
-                        <div class="relative min-w-[220px] flex-1">
-                            <MagnifyingGlassIcon
-                                class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                            <input v-model="busqueda" type="search" aria-label="Buscar materiales"
-                                placeholder="Buscar código, material, categoría, proveedor…"
-                                class="h-9 w-full rounded-md border border-input bg-background pl-9 pr-9 text-sm text-foreground shadow-sm placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/30" />
-                            <button v-if="busqueda" type="button" @click="busqueda = ''" aria-label="Limpiar búsqueda"
-                                class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                                <XMarkIcon class="h-3.5 w-3.5" />
-                            </button>
-                        </div>
-
-                        <div v-for="segmento in segmentosFiltros" :key="segmento.etiqueta"
-                            class="flex items-center gap-1.5">
-                            <span class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                                {{ segmento.etiqueta }}
-                            </span>
-                            <div class="inline-flex h-9 items-stretch overflow-hidden rounded-md border border-border bg-card shadow-sm"
-                                role="group" :aria-label="segmento.ariaLabel">
-                                <button v-for="opcion in segmento.opciones" :key="opcion.value" type="button"
-                                    @click="segmento.aplicar(opcion.value)"
-                                    :aria-pressed="segmento.activo === opcion.value"
-                                    :class="segmentoClass(segmento.activo === opcion.value)">
-                                    {{ opcion.label }}
-                                    <span class="tabular-nums opacity-70">{{ opcion.count }}</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-2">
-                        <!-- El filtro por OP necesita las OPs, que llegan diferidas -->
-                        <div v-if="!opsListas" role="status" aria-label="Cargando órdenes de producción"
-                            class="h-9 w-[280px] max-w-full animate-pulse rounded-md border border-border bg-muted" />
-                        <select v-else v-model="opFiltro" aria-label="Filtrar materiales por orden de producción"
-                            :class="[selectClass, 'max-w-[280px]']">
-                            <option value="todos">Sin filtro por OP</option>
-                            <option value="abierta">
-                                En al menos 1 OP abierta ({{ conteoOp.abiertas }})
-                            </option>
-                            <option value="sin">
-                                Sin OP abierta ({{ conteoOp.total - conteoOp.abiertas }})
-                            </option>
-                            <optgroup v-if="ordenesAbiertas.length" label="Una OP concreta">
-                                <option v-for="op in ordenesAbiertas" :key="op.id" :value="`op:${op.id}`">
-                                    {{ op.numero_op }}{{ op.producto ? ` · ${op.producto}` : '' }}
-                                    · {{ op.estado }} ({{ conteoOp.porOp[op.id] ?? 0 }})
-                                </option>
-                            </optgroup>
-                        </select>
-
-                        <select v-model="categoriaFiltro" aria-label="Filtrar por categoría"
-                            :class="[selectClass, 'max-w-[190px]']">
-                            <option value="todos">Todas las categorías</option>
-                            <option v-for="cat in categoriasDisponibles" :key="cat.value" :value="cat.value">
-                                {{ cat.value }} ({{ cat.count }})
-                            </option>
-                        </select>
-
-                        <select v-model="proveedorFiltro" aria-label="Filtrar por proveedor"
-                            :class="[selectClass, 'max-w-[190px]']">
-                            <option value="todos">Todos los proveedores</option>
-                            <option v-for="prov in proveedoresDisponibles" :key="prov.id" :value="prov.id">
-                                {{ prov.nombre }}
-                            </option>
-                        </select>
-
-                        <button type="button"
-                            @click="precioFiltro = precioFiltro === 'sin_precio' ? 'todos' : 'sin_precio'"
-                            :aria-pressed="precioFiltro === 'sin_precio'" aria-label="Filtrar materiales sin precio"
-                            :class="[
-                                'inline-flex h-9 items-center gap-2 rounded-full border px-3 text-xs font-medium shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                                precioFiltro === 'sin_precio'
-                                    ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                                    : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground',
-                            ]">
-                            <span :class="[
-                                'relative inline-flex h-4 w-7 items-center rounded-full transition-colors',
-                                precioFiltro === 'sin_precio' ? 'bg-white/40' : 'bg-muted-foreground/30',
-                            ]">
-                                <span :class="[
-                                    'absolute h-3 w-3 rounded-full bg-white shadow transition-transform',
-                                    precioFiltro === 'sin_precio' ? 'translate-x-3.5' : 'translate-x-0.5',
-                                ]" />
-                            </span>
-                            Sin precio
-                        </button>
-
-                        <button type="button"
-                            @click="genericoFiltro = !genericoFiltro"
-                            :aria-pressed="genericoFiltro" aria-label="Filtrar materiales base"
-                            :class="[
-                                'inline-flex h-9 items-center gap-2 rounded-full border px-3 text-xs font-medium shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                                genericoFiltro
-                                    ? 'border-violet-600 bg-violet-600 text-white hover:bg-violet-700'
-                                    : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground',
-                            ]">
-                            <span :class="[
-                                'relative inline-flex h-4 w-7 items-center rounded-full transition-colors',
-                                genericoFiltro ? 'bg-white/40' : 'bg-muted-foreground/30',
-                            ]">
-                                <span :class="[
-                                    'absolute h-3 w-3 rounded-full bg-white shadow transition-transform',
-                                    genericoFiltro ? 'translate-x-3.5' : 'translate-x-0.5',
-                                ]" />
-                            </span>
-                            Bases
-                        </button>
-
-                        <!-- Banner rojo para materiales sin precio -->
-                        <div v-if="materialesSinPrecio > 0"
-                            class="inline-flex items-center gap-2 rounded-full border border-red-500/30 bg-red-50/80 px-3 py-1.5 text-xs font-medium text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
-                            <ExclamationTriangleIcon class="h-4 w-4" />
-                            {{ materialesSinPrecio }} materiales sin precio
-                            <button type="button" @click="precioFiltro = 'sin_precio'"
-                                class="ml-1 rounded px-1.5 py-0.5 hover:bg-red-200 dark:hover:bg-red-500/20"
-                                title="Filtrar materiales sin precio">
-                                Filtrar
-                            </button>
-                        </div>
-
-                        <DropdownMenu>
-                            <DropdownMenuTrigger type="button" :class="chipClass(filtrosDropdown > 0)"
-                                class="h-9 rounded-md">
-                                <FunnelIcon class="h-3.5 w-3.5" />
-                                Más filtros
-                                <span v-if="filtrosDropdown > 0" class="tabular-nums">{{ filtrosDropdown }}</span>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" class="w-64 p-3">
-                                <div class="flex flex-col gap-2.5" @click.stop>
-                                    <label class="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
-                                        Unidad
-                                        <select v-model="unidadFiltro" :class="selectClass">
-                                            <option value="todos">Todas</option>
-                                            <option v-for="u in unidadesDisponibles" :key="u.value" :value="u.value">{{
-                                                u.value }}
-                                            </option>
-                                        </select>
-                                    </label>
-                                    <!-- <label class="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
-                                        Variante sugerida
-                                        <select v-model="varianteFiltro" :class="selectClass">
-                                            <option value="todos">Todas</option>
-                                            <option v-for="v in variantesDisponibles" :key="v.value" :value="v.value">{{
-                                                v.value }}
-                                            </option>
-                                        </select>
-                                    </label> -->
-                                    <label class="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
-                                        Maneja color
-                                        <select v-model="boolFiltros.maneja_color" :class="selectClass">
-                                            <option v-for="o in opcionesBooleano" :key="o.value" :value="o.value">{{
-                                                o.label }}
-                                            </option>
-                                        </select>
-                                    </label>
-                                    <label class="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
-                                        Maneja talla
-                                        <select v-model="boolFiltros.maneja_talla" :class="selectClass">
-                                            <option v-for="o in opcionesBooleano" :key="o.value" :value="o.value">{{
-                                                o.label }}
-                                            </option>
-                                        </select>
-                                    </label>
-                                    <label class="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
-                                        Otra variante
-                                        <select v-model="boolFiltros.maneja_otra_variante" :class="selectClass">
-                                            <option v-for="o in opcionesBooleano" :key="o.value" :value="o.value">{{
-                                                o.label }}
-                                            </option>
-                                        </select>
-                                    </label>
-                                </div>
-                            </DropdownMenuContent>
-                        </DropdownMenu>
-
-                        <select v-model.number="porPagina" aria-label="Filas por página" :class="selectClass">
-                            <option v-for="n in [10, 25, 50, 100]" :key="n" :value="n">{{ n }} / página</option>
-                        </select>
-
-                        <button v-if="hayFiltros" type="button" @click="limpiarFiltros"
-                            class="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground shadow-sm transition hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
+                <!-- Barra: solo la búsqueda global y el filtro por OP. El resto vive
+                     en la cabecera de su propia columna. -->
+                <div class="flex flex-wrap items-center gap-2 border-b border-border p-3">
+                    <div class="relative min-w-[220px] flex-1">
+                        <MagnifyingGlassIcon
+                            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <input v-model="busqueda" type="search" aria-label="Buscar materiales"
+                            placeholder="Buscar código, material, categoría, proveedor…"
+                            class="h-9 w-full rounded-md border border-input bg-background pl-9 pr-9 text-sm text-foreground shadow-sm placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/30" />
+                        <button v-if="busqueda" type="button" @click="busqueda = ''" aria-label="Limpiar búsqueda"
+                            class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                             <XMarkIcon class="h-3.5 w-3.5" />
-                            Limpiar
                         </button>
                     </div>
 
+                    <!-- El filtro por OP necesita las OPs, que llegan diferidas -->
+                    <div v-if="!opsListas" role="status" aria-label="Cargando órdenes de producción"
+                        class="h-9 w-[260px] max-w-full animate-pulse rounded-md border border-border bg-muted" />
+                    <select v-else v-model="opFiltro" aria-label="Filtrar materiales por orden de producción"
+                        :class="[selectClass, 'max-w-[300px]']">
+                        <option value="todos">Sin filtro por OP</option>
+                        <option value="abierta">
+                            En al menos 1 OP abierta ({{ conteoOp.abiertas }})
+                        </option>
+                        <option value="sin">
+                            Sin OP abierta ({{ conteoOp.total - conteoOp.abiertas }})
+                        </option>
+                        <optgroup v-if="ordenesAbiertas.length" label="Una OP concreta">
+                            <option v-for="op in ordenesAbiertas" :key="op.id" :value="`op:${op.id}`">
+                                {{ op.numero_op }}{{ op.producto ? ` · ${op.producto}` : '' }}
+                                · {{ op.estado }} ({{ conteoOp.porOp[op.id] ?? 0 }})
+                            </option>
+                        </optgroup>
+                    </select>
+
+                    <button v-if="hayFiltros" type="button" @click="limpiarFiltros"
+                        class="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground shadow-sm transition hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
+                        <XMarkIcon class="h-3.5 w-3.5" />
+                        Limpiar
+                        <span class="tabular-nums opacity-60">{{ filtrosActivos }}</span>
+                    </button>
                 </div>
 
                 <!-- Tabla -->
                 <div class="mat-scroll max-h-[68vh] overflow-auto">
-                    <table class="w-full min-w-[1080px] border-collapse text-sm">
-                        <thead>
+                    <table class="w-full min-w-[1680px] border-collapse text-sm">
+                        <thead class="sticky top-0 z-20">
+                            <!-- Una sola fila de cabecera: el título se ordena y debajo
+                                 va el filtro de esa misma columna. -->
                             <tr>
-                                <th scope="col" class="w-10 bg-muted px-2 py-2.5 text-center">
+                                <th scope="col" class="sticky left-0 z-30 w-10 border-r border-border bg-muted px-2 py-2 text-center align-middle">
                                     <input type="checkbox" :checked="todosEnPagina" @change="toggleTodos"
                                         aria-label="Seleccionar materiales de la página"
                                         class="rounded border-input bg-background text-primary focus:ring-2 focus:ring-ring" />
@@ -1294,29 +1236,143 @@ const breadcrumbCollapsed = ref(false);
 
                                 <th v-for="col in columnas" :key="col.key" scope="col"
                                     :aria-sort="col.sortable ? ariaSort(col.key) : undefined" :class="[
-                                        'bg-muted px-3 py-2.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground',
+                                        'bg-muted px-1.5 pb-1.5 pt-2 align-top',
                                         col.align === 'right' ? 'text-right' : 'text-left',
+                                        columnaFiltrada(col) ? 'shadow-[inset_0_-2px_0_0_var(--primary)]' : '',
                                         col.headerClass,
                                     ]">
-                                    <button v-if="col.sortable" type="button" @click="ordenarPor(col.key)" :class="[
-                                        'group/sort inline-flex items-center gap-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                                        col.align === 'right' ? 'w-full justify-end' : '',
-                                    ]">
-                                        <span>{{ col.label }}</span>
-                                        <span
-                                            class="text-muted-foreground/60 transition-colors group-hover/sort:text-foreground">
-                                            <ChevronUpIcon v-if="indicador(col.key) === 'asc'" class="h-3 w-3" />
-                                            <ChevronDownIcon v-else-if="indicador(col.key) === 'desc'"
-                                                class="h-3 w-3" />
-                                            <ChevronUpDownIcon v-else
-                                                class="h-3 w-3 opacity-0 transition-opacity group-hover/sort:opacity-100" />
+                                    <div class="flex flex-col gap-1">
+                                        <button v-if="col.sortable" type="button" @click="ordenarPor(col.key)" :class="[
+                                            'group/sort inline-flex items-center gap-0.5 rounded-sm text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                            col.align === 'right' ? 'w-full justify-end' : '',
+                                        ]">
+                                            <span class="truncate">{{ col.label }}</span>
+                                            <span class="text-muted-foreground/60 transition-colors group-hover/sort:text-foreground">
+                                                <ChevronUpIcon v-if="indicador(col.key) === 'asc'" class="h-3 w-3" />
+                                                <ChevronDownIcon v-else-if="indicador(col.key) === 'desc'" class="h-3 w-3" />
+                                                <ChevronUpDownIcon v-else class="h-3 w-3 opacity-0 transition-opacity group-hover/sort:opacity-100" />
+                                            </span>
+                                        </button>
+                                        <span v-else
+                                            class="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                                            {{ col.label }}
                                         </span>
-                                    </button>
-                                    <span v-else>{{ col.label }}</span>
+
+                                        <!-- Filtro de la columna -->
+                                        <template v-if="col.filtro.tipo === 'texto'">
+                                            <input :value="textoFiltros[col.filtro.clave]" type="search"
+                                                :placeholder="col.filtro.placeholder"
+                                                :aria-label="`Filtrar por ${col.label}`"
+                                                :class="filtroInputClass"
+                                                @input="aplicarTexto(col.filtro.clave, ($event.target as HTMLInputElement).value)" />
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'material'">
+                                            <input :value="textoFiltros.material" type="search"
+                                                placeholder="Material o categoría" aria-label="Filtrar por material o categoría"
+                                                :class="filtroInputClass"
+                                                @input="aplicarTexto('material', ($event.target as HTMLInputElement).value)" />
+                                            <!-- Único interruptor que no es un valor de la fila -->
+                                            <button type="button" @click="genericoFiltro = !genericoFiltro"
+                                                :aria-pressed="genericoFiltro"
+                                                :title="genericoFiltro ? 'Mostrar todo el catálogo' : 'Mostrar solo bases'"
+                                                class="inline-flex h-6 w-full items-center justify-center gap-1 rounded border border-input/70 bg-background px-1 text-[10px] font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                                :class="genericoFiltro ? '!border-foreground/20 !bg-foreground !text-background' : ''">
+                                                <span
+                                                    class="inline-block h-1.5 w-1.5 rounded-full"
+                                                    :class="genericoFiltro ? 'bg-background' : 'bg-muted-foreground/50'" />
+                                                Solo bases
+                                            </button>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'numero'">
+                                            <!-- Solo dígitos: es un mínimo, no una búsqueda -->
+                                            <input :value="numeroFiltros[col.filtro.clave]" type="text" inputmode="numeric"
+                                                autocomplete="off" :placeholder="col.filtro.placeholder"
+                                                :aria-label="`Mínimo de ${col.label}`"
+                                                :class="[filtroInputClass, 'text-right tabular-nums']"
+                                                @input="aplicarNumero(col.filtro.clave, $event)" />
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'codigo'">
+                                            <input :value="textoFiltros.codigo_material" type="search"
+                                                placeholder="Código" aria-label="Filtrar por código de material"
+                                                :class="filtroInputClass"
+                                                @input="aplicarTexto('codigo_material', ($event.target as HTMLInputElement).value)" />
+                                            <!-- El estado es el punto de color de esta celda: su filtro cabe aquí -->
+                                            <div :class="segmentoGrupoClass" role="group" aria-label="Filtrar por estado">
+                                                <button v-for="opcion in opcionesEstado" :key="opcion.value" type="button"
+                                                    @click="estadoFiltro = opcion.value"
+                                                    :aria-pressed="estadoFiltro === opcion.value"
+                                                    :title="opcion.title" :class="segmentoClass(estadoFiltro === opcion.value)">
+                                                    <span aria-hidden="true">{{ opcion.label }}</span>
+                                                    <span class="sr-only">{{ opcion.title }}</span>
+                                                </button>
+                                            </div>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'existencia'">
+                                            <input :value="numeroFiltros.existencia_actual" type="text" inputmode="numeric"
+                                                autocomplete="off" placeholder="mín." aria-label="Existencia mínima"
+                                                :class="[filtroInputClass, 'text-right tabular-nums']"
+                                                @input="aplicarNumero('existencia_actual', $event)" />
+                                            <!-- La unidad se lee junto a la existencia: su filtro va aquí -->
+                                            <select v-model="unidadFiltro" aria-label="Filtrar por unidad de inventario"
+                                                :class="selectFiltroClass">
+                                                <option value="todos">Todas</option>
+                                                <option v-for="u in unidadesDisponibles" :key="u.value" :value="u.value">
+                                                    {{ u.value }}
+                                                </option>
+                                            </select>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'procesado'">
+                                            <div :class="segmentoGrupoClass" role="group" aria-label="Filtrar por procesado">
+                                                <button v-for="opcion in opcionesProcesado" :key="opcion.value" type="button"
+                                                    @click="procesadoFiltro = opcion.value as any"
+                                                    :aria-pressed="procesadoFiltro === opcion.value"
+                                                    :title="opcion.title" :class="segmentoClass(procesadoFiltro === opcion.value)">
+                                                    <span aria-hidden="true">{{ opcion.label }}</span>
+                                                    <span class="sr-only">{{ opcion.title }}</span>
+                                                </button>
+                                            </div>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'precio'">
+                                            <div :class="segmentoGrupoClass" role="group" aria-label="Filtrar por último precio">
+                                                <button v-for="opcion in opcionesPrecio" :key="opcion.value" type="button"
+                                                    @click="precioFiltro = opcion.value as any"
+                                                    :aria-pressed="precioFiltro === opcion.value"
+                                                    :title="opcion.title" :class="segmentoClass(precioFiltro === opcion.value)">
+                                                    <span aria-hidden="true">{{ opcion.label }}</span>
+                                                    <span class="sr-only">{{ opcion.title }}</span>
+                                                </button>
+                                            </div>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'variante'">
+                                            <select v-model="variantesFiltro" aria-label="Filtrar por variante que maneja"
+                                                :class="selectFiltroClass">
+                                                <option v-for="o in opcionesVariante" :key="o.value" :value="o.value">
+                                                    {{ o.label }}
+                                                </option>
+                                            </select>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'proveedor'">
+                                            <select v-model="proveedorFiltro" aria-label="Filtrar por proveedor"
+                                                :class="selectFiltroClass">
+                                                <option value="todos">Todos</option>
+                                                <option v-for="prov in proveedoresDisponibles" :key="prov.id" :value="prov.id">
+                                                    {{ prov.nombre }}
+                                                </option>
+                                            </select>
+                                        </template>
+                                    </div>
                                 </th>
 
                                 <th scope="col"
-                                    class="sticky right-0 z-30 w-[148px] border-l border-border bg-muted px-2 py-2.5 text-right text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                                    class="sticky right-0 z-30 w-[148px] border-l border-border bg-muted px-2 py-2 text-right align-middle text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
                                     Acciones
                                 </th>
                             </tr>
@@ -1348,7 +1404,16 @@ const breadcrumbCollapsed = ref(false);
                                             ? 'bg-primary/5'
                                             : 'hover:bg-muted/40'),
                                 ]">
-                                <td class="px-2 py-3 text-center align-top">
+                                <td class="sticky left-0 z-10 border-r border-border/60 px-2 py-3 text-center align-top transition-colors"
+                                    :class="[
+                                        procesadoSinFicha(material)
+                                            ? (data.selectedId.includes(material.id)
+                                                ? 'bg-orange-200 dark:bg-orange-900/70'
+                                                : 'bg-orange-100 group-hover:bg-orange-200/70 dark:bg-orange-950/50 dark:group-hover:bg-orange-900/50')
+                                            : (data.selectedId.includes(material.id)
+                                                ? 'bg-primary/5'
+                                                : 'bg-card group-hover:bg-muted/40'),
+                                    ]">
                                     <input type="checkbox" :checked="data.selectedId.includes(material.id)"
                                         @change="toggleFila(material.id)"
                                         :aria-label="`Seleccionar ${material.codigo_material || material.nombre_material || material.nombre_base}`"
@@ -1370,7 +1435,7 @@ const breadcrumbCollapsed = ref(false);
 
                                 <!-- Material: el nombre va completo, se parte en varias líneas -->
                                 <td class="px-3 py-3 align-top">
-                                    <div class="flex max-w-[380px] flex-col gap-0.5">
+                                    <div class="flex max-w-[420px] flex-col gap-0.5">
                                         <span class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                                             <span class="break-words font-medium leading-snug text-foreground"
                                                 :title="material.nombre_material || material.nombre_base">
@@ -1396,7 +1461,7 @@ const breadcrumbCollapsed = ref(false);
                                     </div>
                                 </td>
                                 <!-- Modelo - diseño - acabado: este sí se recorta, el title lo dice entero -->
-                                <td class="hidden px-3 py-3 align-top xl:table-cell">
+                                <td class="px-3 py-3 align-top">
                                     <span class="block max-w-[150px] truncate text-sm text-foreground"
                                         :title="material.modelo_diseno_acabado || material.variante_atributo_sugerido || ''">
                                         {{ material.modelo_diseno_acabado || material.variante_atributo_sugerido || '—' }}
@@ -1530,14 +1595,14 @@ const breadcrumbCollapsed = ref(false);
                                 </td>
 
                                 <!-- Proveedor -->
-                                <td class="hidden px-3 py-3 align-top md:table-cell">
+                                <td class="px-3 py-3 align-top">
                                     <span class="text-sm text-foreground">{{ material.proveedor_nombre || '—' }}</span>
                                 </td>
 
 
 
                                 <!-- Color / talla fusionados -->
-                                <td class="hidden px-3 py-3 align-top xl:table-cell">
+                                <td class="px-3 py-3 align-top">
                                     <div class="flex max-w-[250px] flex-col gap-1">
                                         <div v-for="grupo in gruposVariantes(material)" :key="grupo.etiqueta"
                                             class="flex items-start gap-1.5">
@@ -1695,6 +1760,16 @@ const breadcrumbCollapsed = ref(false);
                         </p>
                     </div>
 
+                    <div class="flex items-center gap-2">
+                        <!-- Las filas por página ya no ocupan sitio en la barra de filtros -->
+                        <label class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <span class="sr-only">Filas por página</span>
+                            <select v-model.number="porPagina" aria-label="Filas por página"
+                                class="h-8 rounded-md border border-input bg-background px-1.5 text-[11px] text-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/30">
+                                <option v-for="n in [10, 25, 50, 100]" :key="n" :value="n">{{ n }} / pág.</option>
+                            </select>
+                        </label>
+
                     <nav class="flex items-center gap-1" aria-label="Paginación">
                         <button type="button" @click="cambiarPagina(1)" :disabled="paginaActual === 1"
                             aria-label="Primera página"
@@ -1731,6 +1806,7 @@ const breadcrumbCollapsed = ref(false);
                             <ChevronDoubleRightIcon class="h-3.5 w-3.5" />
                         </button>
                     </nav>
+                    </div>
                 </footer>
             </div>
         </div>

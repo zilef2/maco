@@ -1,0 +1,163 @@
+            <!-- Superficie principal: barra de filtros + tabla + paginación -->
+            <div class="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+                <!-- Barra: solo la búsqueda global y el filtro por OP. El resto vive
+                     en la cabecera de su propia columna. -->
+                <div class="flex flex-wrap items-center gap-2 border-b border-border p-3">
+                    <div class="relative min-w-[220px] flex-1">
+                        <MagnifyingGlassIcon
+                            class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <input v-model="busqueda" type="search" aria-label="Buscar materiales"
+                            placeholder="Buscar código, material, categoría, proveedor…"
+                            class="h-9 w-full rounded-md border border-input bg-background pl-9 pr-9 text-sm text-foreground shadow-sm placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/30" />
+                        <button v-if="busqueda" type="button" @click="busqueda = ''" aria-label="Limpiar búsqueda"
+                            class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                            <XMarkIcon class="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+
+                    <!-- El filtro por OP necesita las OPs, que llegan diferidas -->
+                    <div v-if="!opsListas" role="status" aria-label="Cargando órdenes de producción"
+                        class="h-9 w-[260px] max-w-full animate-pulse rounded-md border border-border bg-muted" />
+                    <select v-else v-model="opFiltro" aria-label="Filtrar materiales por orden de producción"
+                        :class="[selectClass, 'max-w-[300px]']">
+                        <option value="todos">Sin filtro por OP</option>
+                        <option value="abierta">
+                            En al menos 1 OP abierta ({{ conteoOp.abiertas }})
+                        </option>
+                        <option value="sin">
+                            Sin OP abierta ({{ conteoOp.total - conteoOp.abiertas }})
+                        </option>
+                        <optgroup v-if="ordenesAbiertas.length" label="Una OP concreta">
+                            <option v-for="op in ordenesAbiertas" :key="op.id" :value="`op:${op.id}`">
+                                {{ op.numero_op }}{{ op.producto ? ` · ${op.producto}` : '' }}
+                                · {{ op.estado }} ({{ conteoOp.porOp[op.id] ?? 0 }})
+                            </option>
+                        </optgroup>
+                    </select>
+
+                    <button v-if="hayFiltros" type="button" @click="limpiarFiltros"
+                        class="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground shadow-sm transition hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
+                        <XMarkIcon class="h-3.5 w-3.5" />
+                        Limpiar
+                        <span class="tabular-nums opacity-60">{{ filtrosActivos }}</span>
+                    </button>
+                </div>
+
+                <!-- Tabla -->
+                <div class="mat-scroll max-h-[68vh] overflow-auto">
+                    <table class="w-full min-w-[1420px] border-collapse text-sm">
+                        <thead class="sticky top-0 z-20">
+                            <!-- Una sola fila de cabecera: el título se ordena y debajo
+                                 va el filtro de esa misma columna. -->
+                            <tr>
+                                <th scope="col" class="sticky left-0 z-30 w-10 bg-muted px-2 py-2 text-center align-middle">
+                                    <input type="checkbox" :checked="todosEnPagina" @change="toggleTodos"
+                                        aria-label="Seleccionar materiales de la página"
+                                        class="rounded border-input bg-background text-primary focus:ring-2 focus:ring-ring" />
+                                </th>
+
+                                <th v-for="col in columnas" :key="col.key" scope="col"
+                                    :aria-sort="col.sortable ? ariaSort(col.key) : undefined" :class="[
+                                        'bg-muted px-1.5 pb-1.5 pt-2 align-top',
+                                        col.align === 'right' ? 'text-right' : 'text-left',
+                                        columinFiltrada(col.key) ? 'shadow-[inset_0_-2px_0_0_var(--primary)]' : '',
+                                        col.headerClass,
+                                    ]">
+                                    <div class="flex flex-col gap-1">
+                                        <button v-if="col.sortable" type="button" @click="ordenarPor(col.key)" :class="[
+                                            'group/sort inline-flex items-center gap-0.5 rounded-sm text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                            col.align === 'right' ? 'w-full justify-end' : '',
+                                        ]">
+                                            <span class="truncate">{{ col.label }}</span>
+                                            <span class="text-muted-foreground/60 transition-colors group-hover/sort:text-foreground">
+                                                <ChevronUpIcon v-if="indicador(col.key) === 'asc'" class="h-3 w-3" />
+                                                <ChevronDownIcon v-else-if="indicador(col.key) === 'desc'" class="h-3 w-3" />
+                                                <ChevronUpDownIcon v-else class="h-3 w-3 opacity-0 transition-opacity group-hover/sort:opacity-100" />
+                                            </span>
+                                        </button>
+                                        <span v-else
+                                            class="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                                            {{ col.label }}
+                                        </span>
+
+                                        <!-- Filtro de la columna -->
+                                        <template v-if="col.filtro.tipo === 'texto'">
+                                            <input :value="textoFiltros[col.filtro.clave]" type="search"
+                                                :placeholder="col.filtro.placeholder"
+                                                :aria-label="`Filtrar por ${col.label}`"
+                                                :class="filtroInputClass"
+                                                @input="aplicarTexto(col.filtro.clave, ($event.target as HTMLInputElement).value)" />
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'numero'">
+                                            <!-- Solo dígitos: es un mínimo, no una búsqueda -->
+                                            <input :value="numeroFiltros[col.filtro.clave]" type="text" inputmode="numeric"
+                                                autocomplete="off" :placeholder="col.filtro.placeholder"
+                                                :aria-label="`Mínimo de ${col.label}`"
+                                                :class="[filtroInputClass, 'text-right tabular-nums']"
+                                                @input="aplicarNumero(col.filtro.clave, $event)" />
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'estado'">
+                                            <div :class="segmentoGrupoClass" role="group" aria-label="Filtrar por estado">
+                                                <button v-for="opcion in opcionesEstado" :key="opcion.value" type="button"
+                                                    @click="estadoFiltro = opcion.value"
+                                                    :aria-pressed="estadoFiltro === opcion.value"
+                                                    :title="opcion.title" :class="segmentoClass(estadoFiltro === opcion.value)">
+                                                    <span aria-hidden="true">{{ opcion.label }}</span>
+                                                    <span class="sr-only">{{ opcion.title }}</span>
+                                                </button>
+                                            </div>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'procesado'">
+                                            <div :class="segmentoGrupoClass" role="group" aria-label="Filtrar por procesado">
+                                                <button v-for="opcion in opcionesProcesado" :key="opcion.value" type="button"
+                                                    @click="procesadoFiltro = opcion.value as any"
+                                                    :aria-pressed="procesadoFiltro === opcion.value"
+                                                    :title="opcion.title" :class="segmentoClass(procesadoFiltro === opcion.value)">
+                                                    <span aria-hidden="true">{{ opcion.label }}</span>
+                                                    <span class="sr-only">{{ opcion.title }}</span>
+                                                </button>
+                                            </div>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'precio'">
+                                            <div :class="segmentoGrupoClass" role="group" aria-label="Filtrar por último precio">
+                                                <button v-for="opcion in opcionesPrecio" :key="opcion.value" type="button"
+                                                    @click="precioFiltro = opcion.value as any"
+                                                    :aria-pressed="precioFiltro === opcion.value"
+                                                    :title="opcion.title" :class="segmentoClass(precioFiltro === opcion.value)">
+                                                    <span aria-hidden="true">{{ opcion.label }}</span>
+                                                    <span class="sr-only">{{ opcion.title }}</span>
+                                                </button>
+                                            </div>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'variante'">
+                                            <select v-model="variantesFiltro" aria-label="Filtrar por variante que maneja"
+                                                :class="selectFiltroClass">
+                                                <option v-for="o in opcionesVariante" :key="o.value" :value="o.value">
+                                                    {{ o.label }}
+                                                </option>
+                                            </select>
+                                        </template>
+
+                                        <template v-else-if="col.filtro.tipo === 'proveedor'">
+                                            <select v-model="proveedorFiltro" aria-label="Filtrar por proveedor"
+                                                :class="selectFiltroClass">
+                                                <option value="todos">Todos</option>
+                                                <option v-for="prov in proveedoresDisponibles" :key="prov.id" :value="prov.id">
+                                                    {{ prov.nombre }}
+                                                </option>
+                                            </select>
+                                        </template>
+                                    </div>
+                                </th>
+
+                                <th scope="col"
+                                    class="sticky right-0 z-30 w-[148px] border-l border-border bg-muted px-2 py-2 text-right align-middle text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                                    Acciones
+                                </th>
+                            </tr>
+                        </thead>

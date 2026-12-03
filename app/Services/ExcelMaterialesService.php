@@ -608,10 +608,12 @@ class ExcelMaterialesService
                     }
 
                     // La columna Costo de este archivo es el Precio de la app:
-                    // se anota en el histórico de precios, no en el material.
+                    // se anota en el histórico de la familia entera, no del material suelto.
                     if ($registro['precio'] !== null) {
-                        $this->registrarPrecioImportado($material, $registro['precio']);
-                        $materialesConPrecioNuevo[] = (int) $material->id;
+                        $materialesConPrecioNuevo = array_merge(
+                            $materialesConPrecioNuevo,
+                            $this->registrarPrecioImportado($material, $registro['precio'])
+                        );
                     }
 
                     // Lista vacía borra las variantes anteriores; los indicadores
@@ -665,24 +667,15 @@ class ExcelMaterialesService
 
     /**
      * La columna Costo del archivo es el precio del material: se guarda en el
-     * histórico (material_prices), que es de donde la app lee el Precio. Con la
-     * fecha de hoy, igual que el formulario: si el material ya tiene un precio
-     * anotado hoy, se reemplaza en vez de duplicar la fila.
+     * histórico (material_prices), que es de donde la app lee el Precio. Va con la
+     * fecha de hoy y se anota en toda la familia —base e hijos—, que compran al
+     * mismo precio; si ya hay un precio de hoy, se reemplaza en vez de duplicar.
+     *
+     * @return list<int> Los materiales que quedaron con ese precio.
      */
-    private function registrarPrecioImportado(Material $material, float $precio): void
+    private function registrarPrecioImportado(Material $material, float $precio): array
     {
-        $fecha = now()->toDateString();
-        $precioHoy = $material->prices()->whereDate('fecha', $fecha)->first();
-
-        if ($precioHoy) {
-            $precioHoy->update(['precio' => $precio]);
-            return;
-        }
-
-        $material->prices()->create([
-            'precio' => $precio,
-            'fecha' => $fecha,
-        ]);
+        return $material->registrarPrecioEnFamilia($precio);
     }
 
     /**

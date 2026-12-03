@@ -27,10 +27,9 @@ class FichaTecnicaService
 
     /**
      * Opciones para las líneas de material: material, unidad y sus dos costos
-     * (el último precio registrado y el promedio de todos).
-     * La ficha se anota en las bases y en los materiales sin base arriba, nunca
-     * en el hijo de una base; el identificador de la base viaja en cada opción
-     * para que el editor filtre el select sin perder las filas antiguas.
+     * (el último precio registrado y el promedio de todos). Una línea puede ser
+     * una base, el hijo de una base o un huérfano; el identificador de la base
+     * viaja en cada opción para que el formulario pueda nombrar al padre.
      */
     public function opcionesMateriales(): array
     {
@@ -42,11 +41,14 @@ class FichaTecnicaService
             ->get()
             ->keyBy('material_id');
 
-        $materiales = Material::with(['lastPrice', 'variants'])
+        $materiales = Material::with(['lastPrice', 'variants', 'fichaTecnica'])
             ->orderBy('nombre_base')
             ->get(['id', 'codigo_material', 'nombre_base', 'nombre_material', 'unidad_inventario', 'generico', 'color', 'talla_tamano']);
 
         $bases = Material::basesDeHijos($materiales);
+        // Dónde hay receta: la propia o, para un hijo, la de su base. El formulario
+        // de un hijo procesado avisa con esto si la familia aún no tiene receta.
+        $fichasAplicables = Material::fichasAplicables($materiales);
 
         $materiales = $materiales->map(fn ($m) => [
             'id'    => $m->id,
@@ -69,6 +71,7 @@ class FichaTecnicaService
             'precio_registrado' => $m->lastPrice !== null,
             'generico' => (bool) $m->generico,
             'base_id' => $bases[$m->id] ?? null,
+            'tiene_ficha' => isset($fichasAplicables[$m->id]),
             'variants' => $m->variants->map(fn ($v) => $v->nombre)->all(),
         ])->values()->all();
 
@@ -110,11 +113,18 @@ class FichaTecnicaService
             fn ($p) => !in_array($p['id'], $productosConFicha)
         ));
 
-        $materialesProcesados = Material::query()
+        $procesados = Material::query()
             ->where('material_procesado', true)
             ->orderBy('nombre_base')
-            ->get(['id', 'codigo_material', 'nombre_base', 'nombre_material'])
-            ->map(fn ($m) => $this->opcionMaterialProcesado($m))
+            ->get(['id', 'codigo_material', 'nombre_base', 'nombre_material']);
+
+        // Un hijo no lleva ficha propia: su receta es la de la familia y vive en la
+        // base, así que solo las bases y los huérfanos se pueden elegir como objetivo.
+        $basesPorHijo = Material::basesDeHijos($procesados);
+
+        $materialesProcesados = $procesados
+            ->reject(fn (Material $material) => isset($basesPorHijo[(int) $material->id]))
+            ->map(fn (Material $m) => $this->opcionMaterialProcesado($m))
             ->values()
             ->all();
 
@@ -392,6 +402,29 @@ class FichaTecnicaService
                 ]);
             }
 
+            $objetivos = Material::whereIn('id', $materialProcesadoIds)
+                ->get(['id', 'codigo_material'])
+                ->keyBy('id');
+            $basesPorHijo = Material::basesDeHijos($objetivos);
+
+            if ($basesPorHijo !== []) {
+                $codigosDeBase = Material::whereIn('id', array_unique(array_values($basesPorHijo)))
+                    ->pluck('codigo_material', 'id');
+                $nombres = collect($basesPorHijo)
+                    ->map(function (int $baseId, int $hijoId) use ($objetivos, $codigosDeBase): string {
+                        $hijo = $objetivos->get($hijoId);
+
+                        return ($hijo?->codigo_material ?: ('material #' . $hijoId))
+                            . ' → base ' . (string) ($codigosDeBase[$baseId] ?? $baseId);
+                    })
+                    ->implode(', ');
+
+                throw ValidationException::withMessages([
+                    'materiales_procesados' => 'Un hijo no lleva ficha propia: su receta es la de la familia y se anota en la base. '
+                        . 'Quite el hijo y anote su base: ' . $nombres,
+                ]);
+            }
+
             $enOtraFichaMaterial = FichaTecnica::materialesProcesadosConFicha($materialProcesadoIds, $ficha?->id);
             if (!empty($enOtraFichaMaterial)) {
                 $nombres = Material::whereIn('id', $enOtraFichaMaterial)->get()
@@ -421,27 +454,9 @@ class FichaTecnicaService
             ->get()
             ->keyBy('id');
 
-        // La ficha se escribe sobre la base de una familia o sobre un material
-        // huérfano; el hijo de una base no va, porque lo que se gasta es el hijo
-        // y la receta debe quedar en su padre.
-        $basesPorHijo = Material::basesDeHijos($materialesPorId);
-
-        if ($basesPorHijo !== []) {
-            $nombres = collect($basesPorHijo)
-                ->map(function (int $baseId, int $hijoId) use ($materialesPorId): string {
-                    $hijo = $materialesPorId->get($hijoId);
-                    $nombre = $hijo ? ($hijo->codigo_material ?: $hijo->nombre_mostrar) : ('material #' . $hijoId);
-
-                    return $nombre . ' → base ' . (string) Material::whereKey($baseId)->value('codigo_material');
-                })
-                ->implode(', ');
-
-            throw ValidationException::withMessages([
-                'materiales' => 'La ficha va sobre la base o sobre el material que no tiene base arriba: ' . $nombres
-                    . '. Quite el hijo y anote su base.',
-            ]);
-        }
-
+        // Las líneas admiten cualquier rol: base (cada talla gasta su hijo), hijo
+        // (se gasta tal cual) y huérfano. Lo que no admite la ficha es que el
+        // objetivo sea un hijo: su receta es la de la familia y vive en la base.
         if (!$ficha) {
             $ficha = FichaTecnica::create(['nombre' => $nombre]);
         } else {

@@ -104,20 +104,39 @@ class FichaTecnicaMaterialesController extends Controller {
     }
 
     /**
-     * Materiales con proceso que aún no tienen ficha técnica: el mismo caso que
-     * los productos, pero el objetivo es un material de la bodega.
+     * Materiales con proceso cuya receta falta. La ficha de un hijo se anota en su
+     * base, así que el hijo no aparece como fila propia: queda cubierto por la de
+     * su padre y lo que falta —si falta— es la receta de la base.
      */
     private function materialesSinFicha(): array {
-        $materiales = Material::query()
+        $procesados = Material::query()
             ->where('material_procesado', true)
-            ->whereDoesntHave('fichaTecnica')
-            ->with(['lastPrice', 'ordenesProduccion.estadoOp:id,nombre'])
+            ->get(['id', 'codigo_material']);
+
+        $basesPorHijo = Material::basesDeHijos($procesados);
+
+        // Cada material procesado se reduce al material donde vive su receta.
+        $dondeVaLaFicha = [];
+        foreach ($procesados as $material) {
+            $dondeVaLaFicha[(int) ($basesPorHijo[(int) $material->id] ?? $material->id)] = true;
+        }
+
+        $materiales = Material::query()
+            ->whereIn('id', array_keys($dondeVaLaFicha))
+            ->with(['lastPrice', 'ordenesProduccion.estadoOp:id,nombre', 'fichaTecnica'])
             ->orderBy('codigo_material')
             ->get();
 
+        // La ficha heredada también cubre, y se resuelve en lote para no preguntar
+        // la receta de cada fila.
+        $fichasAplicables = Material::fichasAplicables($materiales);
+        $materiales = $materiales
+            ->reject(fn (Material $material) => isset($fichasAplicables[(int) $material->id]))
+            ->values();
+
         // Un material sin ficha también puede estar en una OP activa: en ese caso
         // su ficha no se puede crear todavía, y el modal debe decir por qué.
-        $bloqueos = $this->fichaTecnicaService->bloqueosPorMaterial();
+        $bloqueos = $this->fichaTecnicaService->bloqueosPorMaterial($materiales->pluck('id')->all());
         return $materiales
             ->each(function ($material) use ($bloqueos) {
                 $material->costo_actual = $material->costoUnitarioActual();

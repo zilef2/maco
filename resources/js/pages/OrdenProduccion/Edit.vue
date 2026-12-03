@@ -5,6 +5,7 @@ import Modal from '@/components/Modal.vue';
 import PrimaryButton from '@/components/PrimaryButton.vue';
 import SecondaryButton from '@/components/SecondaryButton.vue';
 import TextInput from '@/components/TextInput.vue';
+import AvisoMaterialesSinPrecio from './AvisoMaterialesSinPrecio.vue';
 import DistribucionTallasEditor from './DistribucionTallasEditor.vue';
 import { LockClosedIcon, PencilSquareIcon, TrashIcon } from '@heroicons/vue/24/solid';
 import { Link, useForm } from '@inertiajs/vue3';
@@ -13,7 +14,13 @@ import vSelect from 'vue-select';
 import 'vue-select/dist/vue-select.css';
 import { formatDate, formatdinero } from '@/global.ts';
 import { sePuedeEditarPlan } from '@/composables/flujoEstadosOp';
-import { useMaterialesConcretos } from '@/composables/materialesConcretosOp';
+import {
+    normalizarTalla,
+    tallaDeMaterial,
+    useMaterialesConcretos,
+    type LineaFicha,
+    type ObjetivoConcreto,
+} from '@/composables/materialesConcretosOp';
 
 const props = defineProps({
     show: Boolean,
@@ -117,6 +124,11 @@ const opcionesMaterial = computed(() => {
             id: Number(m.id),
             name: m.codigo_material ? `${m.codigo_material} — ${m.nombre_base}` : (m.nombre_base || `Material #${m.id}`),
             unidad_inventario: m.unidad_inventario || 'u',
+            // La talla del material propio: si es un hijo, sus unidades se anotan en
+            // ella y con eso se derivan las líneas genéricas de la ficha de su base.
+            generico: Boolean(m.generico),
+            codigo_material: m.codigo_material ?? '',
+            talla_tamano: m.talla_tamano ?? '',
             ficha: { nombre: 'Ficha actual' },
             ficha_materiales: [],
         }));
@@ -163,70 +175,58 @@ const totalCantidadDistribucionProducto = (productoId: number) =>
 
 const productoDe = (id: number) => opcionesProducto.value.find((p: any) => Number(p.id) === Number(id));
 
-// Materiales concretos (color o talla) elegidos para las líneas genéricas de la
-// ficha. Todo lo que se muestra o se costea sale del concreto, igual que en el
-// backend al regenerar el kit de la OP.
+// Material concreto de cada línea genérica de la ficha: el hijo de la talla que
+// pide la orden. No se elige a mano, se deriva de la distribución por tallas,
+// igual que hace el backend al regenerar el kit de la OP.
 const concretos = useMaterialesConcretos(() => props.losSelect?.materiales_familias || {});
 
 const fichaDe = (objetivoId: number, esMaterial: boolean) =>
     (esMaterial ? materialDe(objetivoId) : productoDe(objetivoId))?.ficha_materiales || [];
 
-const objetivosGenericos = computed(() =>
-    [
-        ...productosSel.map((p) => ({ id: p.id, nombre: p.nombre, esMaterial: false })),
-        ...materialesSel.map((m) => ({ id: m.id, nombre: m.nombre, esMaterial: true })),
-    ]
-        .map((objetivo) => ({
-            ...objetivo,
-            lineas: (fichaDe(objetivo.id, objetivo.esMaterial) as any[]).filter((linea) => linea.generico),
-        }))
-        .filter((objetivo) => objetivo.lineas.length),
-);
+/**
+ * Objetivos de la orden con las unidades que piden por talla. Una fila de talla
+ * sin producto (la del editor global) va al primer producto seleccionado, igual
+ * que hace el backend; un material procesado se produce por cantidad y sin talla.
+ */
+const objetivosDeLaOrden = computed<ObjetivoConcreto[]>(() => {
+    const destino = productosSel[0]?.id ?? 0;
+    const tallasPorProducto = new Map<number, Record<string, number>>();
 
-watch(objetivosGenericos, () => concretos.asegurarUnicos(objetivosGenericos.value), { deep: true });
+    for (const item of distribucion.items) {
+        const unidades = Number(item.cantidad_planificada) || 0;
+        const productoId = Number(item.producto_id) || destino;
+        if (unidades <= 0 || !productoId) continue;
 
-const faltanConcretos = computed(() =>
-    objetivosGenericos.value.some((objetivo) =>
-        objetivo.lineas.some((linea: any) => !concretos.concretoDe(objetivo.id, linea)),
-    ),
-);
+        const talla = normalizarTalla(item.talla);
+        const porTalla = tallasPorProducto.get(productoId) ?? {};
+        porTalla[talla] = (porTalla[talla] || 0) + unidades;
+        tallasPorProducto.set(productoId, porTalla);
+    }
 
-// Ningún material que la orden va a gastar puede quedarse sin precio: la OP se
-// costearía en cero y el servidor rechaza el guardado. Con la elección pendiente
-// no se juzga la línea, porque el precio del genérico no existe a propósito.
-const materialesSinPrecio = computed(() => {
-    const nombres = new Map<number, string>();
-
-    const revisarFicha = (objetivoId: number, ficha: any[]) => {
-        (ficha || []).forEach((linea: any) => {
-            if (linea.generico && !concretos.concretoDe(objetivoId, linea)) return;
-
-            const material: any = concretos.materialDeLinea(objetivoId, linea);
-            if (precioMaterial(material) > 0) return;
-
-            nombres.set(Number(material.material_id), material.nombre || linea.nombre);
-        });
-    };
-
-    productosSel.forEach((p) => revisarFicha(p.id, productoDe(p.id)?.ficha_materiales));
-    materialesSel.forEach((m) => revisarFicha(m.id, materialDe(m.id)?.ficha_materiales));
-
-    return Array.from(nombres.entries())
-        .filter(([materialId]) => materialId > 0)
-        .map(([materialId, nombre]) => nombre || `material #${materialId}`);
+    return [
+        ...productosSel.map((p) => ({
+            id: p.id,
+            nombre: p.nombre,
+            esMaterial: false,
+            lineas: fichaDe(p.id, false) as LineaFicha[],
+            unidades: tallasPorProducto.get(p.id) ?? {},
+        })),
+        ...materialesSel.map((m) => ({
+            id: m.id,
+            nombre: m.nombre,
+            esMaterial: true,
+            lineas: fichaDe(m.id, true) as LineaFicha[],
+            // Un hijo ya trae su talla en el material: con ella se deriva el hijo de
+            // las líneas genéricas. Una base produce en todas, así que va sin talla.
+            unidades: { [tallaDeMaterial(materialDe(m.id))]: Number(m.cantidad) || 0 },
+        })),
+    ];
 });
 
 const consumoPropioDelMaterial = (m: any): any => {
     const propioId = Number(op.value.id) || null;
     if (!propioId) return null;
     return (m.consumidores || []).find((c: any) => Number(c.op_id) === propioId) ?? null;
-};
-
-const proyeccionDelMaterial = (m: any) => {
-    const proyectado = Number(m.proyectado) || 0;
-    const propio = consumoPropioDelMaterial(m);
-    // Lo ya reservado para esta misma OP no resta su propia disponibilidad.
-    return proyectado + (Number(propio?.comprometido) || 0);
 };
 
 // Lo que esta OP puede tomar de cada productora: lo libre más lo que ya tiene
@@ -248,83 +248,64 @@ const productoresDelMaterial = (m: any): any[] => {
         }));
 };
 
-const resumenMateriales = computed(() => {
-    const mapa = new Map<
-        number,
-        {
-            material_id: number;
-            nombre: string;
-            necesita: number;
-            fisico: number;
-            pendiente: number;
-            comprometido: number;
-            proyectado: number;
-            unidad: string;
-            productores: any[];
-        }
-    >();
+// Consumo, inventario y costo de los materiales que la orden va a gastar: los
+// hijos de cada talla pedida en las líneas genéricas y el material de la ficha en
+// las demás. Lo que esta misma OP ya tiene reservado no compite contra ella.
+const resolucion = computed(() =>
+    concretos.resolver(objetivosDeLaOrden.value, (fila, material) => {
+        const propio = Number(consumoPropioDelMaterial(material)?.comprometido) || 0;
 
-    const sumarFicha = (objetivoId: number, ficha: any[], cantidad: number) => {
-        (ficha || []).forEach((linea: any) => {
-            const m: any = concretos.materialDeLinea(objetivoId, linea);
-            const actual = mapa.get(m.material_id) ?? {
-                material_id: m.material_id,
-                nombre: m.nombre,
-                necesita: 0,
-                fisico: Number(m.fisico ?? m.existencia_actual) || 0,
-                pendiente: Number(m.pendiente) || 0,
-                // Lo reservado por esta misma OP no compite contra ella.
-                comprometido:
-                    (Number(m.comprometido) || 0)
-                    - (Number(consumoPropioDelMaterial(m)?.comprometido) || 0),
-                proyectado: proyeccionDelMaterial(m),
-                unidad: m.unidad_medida || '',
-                productores: productoresDelMaterial(m),
-            };
-            actual.necesita += (Number(m.consumo_estandar) || 0) * cantidad;
-            mapa.set(m.material_id, actual);
-        });
-    };
+        fila.comprometido = Math.max(0, fila.comprometido - propio);
+        fila.proyectado += propio;
+        fila.productores = productoresDelMaterial(material);
+    }),
+);
 
-    productosSel.forEach((p) => {
-        sumarFicha(p.id, productoDe(p.id)?.ficha_materiales, totalCantidadDistribucionProducto(p.id));
-    });
+// Solo los objetivos cuya ficha declara bases de familia: son los que necesitan
+// el hijo de cada talla pedida.
+const objetivosConcretos = computed(() => resolucion.value.objetivos);
 
-    materialesSel.forEach((m) => {
-        sumarFicha(m.id, materialDe(m.id)?.ficha_materiales, Number(m.cantidad) || 0);
-    });
+// Cada talla pedida necesita su propio hijo de la familia; si falta el de alguna,
+// o si la orden todavía no tiene tallas, no se sabe qué material se va a gastar.
+const faltanConcretos = computed(
+    () => resolucion.value.tallasSinHijo.length > 0 || resolucion.value.sinTallas.length > 0,
+);
 
-    return Array.from(mapa.values()).sort(
-        (a, b) => b.necesita - b.proyectado - (a.necesita - a.proyectado),
-    );
+// Qué falta para saber qué material se gasta: el hijo de una talla pedida o las
+// tallas de la orden.
+const motivoFaltanConcretos = computed(() => {
+    const { tallasSinHijo, sinTallas } = resolucion.value;
+    const partes: string[] = [];
+
+    if (tallasSinHijo.length) {
+        partes.push(
+            'Falta el material hijo de ' +
+                tallasSinHijo.map((falta) => `${falta.familia} talla ${falta.talla} (${falta.objetivo})`).join(' · ') +
+                '.',
+        );
+    }
+    if (sinTallas.length) {
+        partes.push('Sin tallas asignadas no se sabe qué hijo se gasta en ' + sinTallas.join(' · ') + '.');
+    }
+
+    return partes.join(' ');
 });
 
-// Costo de los materiales por las cantidades distribuidas de cada producto.
-// El precio es el que usa el parámetro costos_promedio (promedio o último);
-// sin él, se conserva el costo teórico digitado en la ficha.
-const precioMaterial = (m: any) =>
-    m.precio_unitario !== undefined && m.precio_unitario !== null
-        ? Number(m.precio_unitario) || 0
-        : Number(m.costo_asociado_teorico) || 0;
+// Ningún material que la orden va a gastar puede quedarse sin precio: la OP se
+// costearía en cero y el servidor rechaza el guardado.
+const materialesSinPrecio = computed(() => resolucion.value.sinPrecio);
 
-const costoFichas = computed(() => {
-    const costoDeFicha = (objetivoId: number, ficha: any[]) =>
-        (ficha || []).reduce((suma: number, linea: any) => {
-            const m: any = concretos.materialDeLinea(objetivoId, linea);
+// El servidor reporta bajo esta clave lo que falta para resolver los concretos,
+// aunque el formulario ya no la envíe: salen de las tallas de la orden.
+const errorConcretos = computed(() => (form.errors as Record<string, string>).materiales_concretos ?? '');
 
-            return suma + (Number(m.consumo_estandar) || 0) * precioMaterial(m);
-        }, 0);
+const resumenMateriales = computed(() =>
+    [...resolucion.value.filas].sort((a, b) => b.necesita - b.proyectado - (a.necesita - a.proyectado)),
+);
 
-    const costoProductos = productosSel.reduce((total, p) => {
-        return total + costoDeFicha(p.id, productoDe(p.id)?.ficha_materiales) * totalCantidadDistribucionProducto(p.id);
-    }, 0);
-
-    const costoMateriales = materialesSel.reduce((total, m) => {
-        return total + costoDeFicha(m.id, materialDe(m.id)?.ficha_materiales) * (Number(m.cantidad) || 0);
-    }, 0);
-
-    return costoProductos + costoMateriales;
-});
+// El precio es el que usa el parámetro costos_promedio (promedio o último); sin
+// él, se conserva el costo teórico digitado en la ficha.
+const costoFichas = computed(() => resolucion.value.costo);
 
 const costoProceso = computed(() => Number(form.costo_proceso) || 0);
 const costoTotal = computed(() => costoFichas.value + costoProceso.value);
@@ -354,7 +335,6 @@ const form = useForm({
     productos_cantidad: {} as Record<number, number>,
     materiales: [] as number[],
     materiales_cantidad: {} as Record<number, number>,
-    materiales_concretos: {} as Record<number, Record<number, number>>,
 });
 
 // El formulario muestra el número, el tipo y la fecha aunque estén bloqueados,
@@ -370,7 +350,6 @@ const CAMPOS_DEL_PLAN = [
     'productos_cantidad',
     'materiales',
     'materiales_cantidad',
-    'materiales_concretos',
     'distribucion_tallas',
     'grupo_tallas',
 ];
@@ -460,7 +439,6 @@ const sincronizarProductos = (ids: number[]) => {
     for (let i = productosSel.length - 1; i >= 0; i--) {
         if (!ids.includes(productosSel[i].id)) {
             quitarTallasDeProducto(productosSel[i].id);
-            concretos.olvidar(productosSel[i].id);
             productosSel.splice(i, 1);
         }
     }
@@ -484,7 +462,6 @@ const sincronizarMateriales = (ids: number[]) => {
 
     for (let i = materialesSel.length - 1; i >= 0; i--) {
         if (!ids.includes(materialesSel[i].id)) {
-            concretos.olvidar(materialesSel[i].id);
             materialesSel.splice(i, 1);
         }
     }
@@ -518,16 +495,10 @@ const closeModal = () => {
     materialesSel.length = 0;
     materialesSelIds.value = [];
     esOpMaterial.value = false;
-    concretos.cargar(null);
 };
 
 const prepararPayload = () => {
     form.grupo_tallas = grupoTallas.value;
-    form.materiales_concretos = concretos.payload(
-        esOpMaterial.value
-            ? materialesSel.map((m) => m.id)
-            : productosSel.map((p) => p.id),
-    );
 
     if (esOpMaterial.value) {
         form.productos = [];
@@ -574,7 +545,6 @@ const cargarOp = () => {
     productosSel.length = 0;
     materialesSel.length = 0;
     distribucion.items = [];
-    concretos.cargar((registro.materiales_concretos ?? null) as any);
 
     form.numero_op = registro.numero_op ?? '';
     form.cantidad_planificada = registro.cantidad_planificada != null ? String(registro.cantidad_planificada) : '';
@@ -1018,9 +988,9 @@ watch([() => props.show, () => op.value.id], cargarOp, { immediate: true, flush:
                     <InputError class="mt-1" :message="form.errors.cantidad_planificada" />
                 </div>
 
-                <!-- Material concreto (color o talla) de cada línea genérica -->
+                <!-- El hijo de cada talla pedida: no se elige, se deriva -->
                 <div
-                    v-if="objetivosGenericos.length"
+                    v-if="objetivosConcretos.length"
                     class="mt-6 rounded-lg border border-sky-200 bg-sky-50/40 p-4 dark:border-sky-900/60 dark:bg-sky-950/20"
                 >
                     <h3 class="text-sm font-semibold text-gray-800 dark:text-gray-200">
@@ -1028,63 +998,78 @@ watch([() => props.show, () => op.value.id], cargarOp, { immediate: true, flush:
                         <span v-if="planBloqueado" class="font-normal text-gray-500 dark:text-gray-400">(congelado por el estado)</span>
                     </h3>
                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                        La ficha declara las bases de familia (COM-CAP-055); aquí está el material con el color o
-                        la talla que esta OP va a gastar, que es un hijo de ella (COM-CAP-055-34). Los materiales sin
-                        base arriba se consumen tal como están, sin elección. El inventario, el faltante y
-                        el costo se calculan con él, que debe tener su precio registrado.
+                        La ficha declara las bases de familia (COM-CAP-078) y lo que esta OP gasta es el hijo de cada talla
+                        que pide: si se piden 2 pares de la talla 33, se necesitan 2 de COM-CAP-078-33. No se elige a mano,
+                        cada talla necesita su propio material hijo y, si falta alguno, la orden no se puede guardar. Los
+                        materiales sin base arriba se consumen tal como están.
                     </p>
 
-                    <div class="mt-3 space-y-4">
+                    <div class="mt-3 space-y-3">
                         <div
-                            v-for="objetivo in objetivosGenericos"
+                            v-for="objetivo in objetivosConcretos"
                             :key="`${objetivo.esMaterial ? 'm' : 'p'}-${objetivo.id}`"
                             class="rounded-md border border-sky-200 bg-white p-3 dark:border-sky-900/50 dark:bg-gray-900/40"
                         >
                             <p class="text-xs font-semibold tracking-wide text-gray-600 uppercase dark:text-gray-300">
                                 {{ objetivo.nombre }}
                             </p>
-                            <div class="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                                <div v-for="linea in objetivo.lineas" :key="linea.material_id">
-                                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                                        {{ linea.nombre }}
-                                        <span class="text-gray-400 dark:text-gray-500">
-                                            · {{ Number(linea.consumo_estandar) || 0 }} {{ linea.unidad_medida || 'u' }} por unidad
-                                        </span>
-                                    </label>
-                                    <v-select
-                                        v-if="concretos.opcionesDe(linea).length"
-                                        class="block w-full"
-                                        :options="concretos.opcionesDe(linea)"
-                                        label="name"
-                                        :reduce="(item: any) => item.id"
-                                        :model-value="concretos.elecciones[objetivo.id]?.[linea.material_id] ?? null"
-                                        :disabled="planBloqueado"
-                                        @update:model-value="concretos.elegir(objetivo.id, linea.material_id, $event)"
-                                        placeholder="Elegir material..."
-                                    />
-                                    <p
-                                        v-else
-                                        class="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200"
+                            <p v-if="objetivo.sinTallas" class="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                                Sin tallas asignadas: define la distribución por tallas para saber qué material se gasta.
+                            </p>
+
+                            <div
+                                v-for="linea in objetivo.lineas"
+                                :key="linea.material_id"
+                                class="mt-2 border-t border-sky-100 pt-2 first:mt-0 first:border-0 first:pt-0 dark:border-sky-900/40"
+                            >
+                                <p class="text-xs font-medium text-gray-700 dark:text-gray-300">
+                                    {{ linea.nombre }}
+                                    <span class="text-gray-400 dark:text-gray-500">
+                                        · {{ linea.consumo_estandar }} {{ linea.unidad || 'u' }} por unidad
+                                    </span>
+                                </p>
+                                <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                                    <span
+                                        v-for="entrada in linea.porTalla"
+                                        :key="entrada.talla"
+                                        class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium"
+                                        :class="
+                                            entrada.hijo
+                                                ? 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/60 dark:bg-sky-950/40 dark:text-sky-300'
+                                                : 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
+                                        "
+                                        :title="
+                                            entrada.hijo
+                                                ? `${entrada.unidades} unidad(es) de la talla ${entrada.talla} gastan ${entrada.hijo.codigo_material}`
+                                                : `No existe el material hijo de ${linea.familia} para la talla ${entrada.talla}`
+                                        "
                                     >
-                                        No hay materiales concretos de la familia {{ linea.familia }}. Crea el material con su color o
-                                        talla antes de guardar la OP.
-                                    </p>
+                                        <span class="mr-1 font-semibold">{{ entrada.talla }}:</span>
+                                        <span v-if="entrada.hijo">{{ entrada.hijo.codigo_material }}</span>
+                                        <span v-else>sin material hijo</span>
+                                        <span v-if="entrada.hijo" class="ml-1 opacity-70">×{{ entrada.unidades }}</span>
+                                    </span>
                                 </div>
+                                <p
+                                    v-if="!concretos.hijosDe(linea.familia).length"
+                                    class="mt-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200"
+                                >
+                                    La familia {{ linea.familia }} no tiene ningún material hijo registrado. Créalo con su
+                                    talla antes de guardar la OP.
+                                </p>
                             </div>
                         </div>
                     </div>
 
                     <p v-if="faltanConcretos && !planBloqueado" class="mt-2 text-xs font-medium text-amber-700 dark:text-amber-400">
-                        Faltan materiales concretos por elegir; sin ellos la orden no se puede guardar.
+                        {{ motivoFaltanConcretos }} Sin resolverlo, la orden no se puede guardar.
                     </p>
-                    <p
+                    <AvisoMaterialesSinPrecio
                         v-if="materialesSinPrecio.length && !planBloqueado"
-                        class="mt-2 text-xs font-medium text-rose-700 dark:text-rose-400"
-                    >
-                        Sin precio registrado: {{ materialesSinPrecio.join(' · ') }}. La orden se costearía en cero, así que
-                        hay que registrar el precio del material antes de guardarla.
-                    </p>
-                    <InputError class="mt-2" :message="form.errors.materiales_concretos" />
+                        :filas="resumenMateriales"
+                        class="mt-2"
+                    />
+                    <InputError class="mt-2" :message="errorConcretos" />
                 </div>
 
                 <!-- Materiales requeridos según la ficha de los objetivos -->

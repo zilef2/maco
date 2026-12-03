@@ -104,12 +104,13 @@ class OrdenProduccionPruebaRepository
                     $cantidadPlanificada = $this->crearDistribucionTallas($op, $producto);
                     $op->forceFill(['cantidad_planificada' => $cantidadPlanificada])->saveQuietly();
 
-                    // Material concreto (color o talla) de cada línea genérica de
-                    // la ficha, igual que lo elige el usuario en el formulario.
-                    $concretos = $this->resolverConcretos($producto);
+                    // El material que se gasta por cada línea genérica de la ficha
+                    // es el hijo de la talla pedida, igual que en una OP real.
+                    $unidades = $this->concretos->unidadesPorTalla($op);
+                    $concretos = $this->concretos->validar([(int) $producto->id], [], $unidades, false);
                     $this->concretos->guardar((int) $op->id, $concretos);
 
-                    $this->crearKitProceso($op, $producto, $cantidadPlanificada, $concretos);
+                    $this->crearKitProceso($op, $producto, $unidades, $concretos);
                 }
 
                 $this->calcularCostos($op);
@@ -211,70 +212,15 @@ class OrdenProduccionPruebaRepository
     }
 
     /**
-     * Elige el material concreto de cada línea genérica de la ficha. Se toma
-     * el que tiene más existencia dentro de la familia del genérico.
+     * Kit de materiales: una fila por material que la OP va a gastar (el hijo de
+     * cada talla pedida en las líneas genéricas), con el consumo estándar
+     * multiplicado por las unidades de esa talla y la existencia actual como
+     * disponible.
      *
-     * @return array<string, array<int, array<int, int>>>
+     * @param  array<string, array<int, array<string, float>>>  $unidades
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $concretos
      */
-    private function resolverConcretos(Producto $producto): array
-    {
-        $ficha = $producto->fichaTecnica->first();
-
-        if (! $ficha) {
-            return [];
-        }
-
-        $familias = [];
-
-        foreach ($ficha->materiales as $linea) {
-            $material = $linea->material;
-            if (! $material?->generico) {
-                continue;
-            }
-
-            $familia = MaterialConcretoOpService::familiaDe($material);
-            if ($familia !== '' && $familia !== '-') {
-                $familias[$familia] = true;
-            }
-        }
-
-        if (empty($familias)) {
-            return [];
-        }
-
-        $opciones = $this->concretos->concretosDeFamilias(array_keys($familias));
-        $mapa = [];
-
-        foreach ($ficha->materiales as $linea) {
-            $material = $linea->material;
-            if (! $material?->generico) {
-                continue;
-            }
-
-            $concreto = $opciones
-                ->get(MaterialConcretoOpService::familiaDe($material))
-                ?->sortByDesc('existencia_actual')
-                ->first();
-
-            if (! $concreto) {
-                continue;
-            }
-
-            $mapa[OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO][$producto->id][$material->id]
-                = (int) $concreto->id;
-        }
-
-        return $mapa;
-    }
-
-    /**
-     * Kit de materiales: una fila por componente de la ficha, con el consumo
-     * estándar multiplicado por las unidades de la OP y la existencia actual
-     * como disponible.
-     *
-     * @param  array<string, array<int, array<int, int>>>  $concretos
-     */
-    private function crearKitProceso(OrdenProduccion $op, Producto $producto, int $cantidad, array $concretos): void
+    private function crearKitProceso(OrdenProduccion $op, Producto $producto, array $unidades, array $concretos): void
     {
         $ficha = $producto->fichaTecnica->first();
 
@@ -283,6 +229,7 @@ class OrdenProduccionPruebaRepository
         }
 
         $materialesConcretos = $this->concretos->materialesDelMapa($concretos);
+        $porTalla = $unidades[OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO][(int) $producto->id] ?? [];
         $necesidad = [];
 
         foreach ($ficha->materiales as $linea) {
@@ -291,24 +238,29 @@ class OrdenProduccionPruebaRepository
                 continue;
             }
 
-            $material = $this->concretos->materialResuelto(
+            $reparto = $this->concretos->repartir(
                 $concretos,
-                $materialesConcretos,
                 OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
                 (int) $producto->id,
-                $materialDeFicha
+                (int) $linea->material_componente_id,
+                $porTalla
             );
 
-            $materialId = (int) $material->id;
-            if (! isset($necesidad[$materialId])) {
-                $necesidad[$materialId] = [
-                    'unidad' => $linea->unidad_medida ?: ($material->unidad_inventario ?: 'u'),
-                    'requerida' => 0.0,
-                    'disponible' => (float) ($material->existencia_actual ?? 0),
-                ];
-            }
+            foreach ($reparto as $materialId => $cantidad) {
+                $material = $materialId === (int) $materialDeFicha->id
+                    ? $materialDeFicha
+                    : ($materialesConcretos->get($materialId) ?? $materialDeFicha);
 
-            $necesidad[$materialId]['requerida'] += (float) $linea->consumo_estandar * $cantidad;
+                if (! isset($necesidad[$materialId])) {
+                    $necesidad[$materialId] = [
+                        'unidad' => $linea->unidad_medida ?: ($material->unidad_inventario ?: 'u'),
+                        'requerida' => 0.0,
+                        'disponible' => (float) ($material->existencia_actual ?? 0),
+                    ];
+                }
+
+                $necesidad[$materialId]['requerida'] += (float) $linea->consumo_estandar * $cantidad;
+            }
         }
 
         foreach ($necesidad as $materialId => $fila) {

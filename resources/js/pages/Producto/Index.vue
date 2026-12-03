@@ -272,7 +272,7 @@ const columnas = [
     { key: 'Categoria_original', label: 'Categoría', sortable: true, align: 'left', headerClass: 'hidden min-w-[190px] lg:table-cell', cellClass: 'hidden min-w-[190px] lg:table-cell' },
     { key: 'Control_de_variante', label: 'Variante', sortable: true, align: 'left', headerClass: 'hidden min-w-[170px] xl:table-cell', cellClass: 'hidden min-w-[170px] xl:table-cell' },
     { key: 'Estado', label: 'Estado', sortable: true, align: 'left', headerClass: 'w-[110px]', cellClass: 'w-[110px]' },
-    { key: 'coste_produccion', label: 'Coste', sortable: true, align: 'right', headerClass: 'w-[140px]', cellClass: 'w-[140px]' },
+    { key: 'coste_produccion', label: 'Coste producción · último precio', sortable: true, align: 'right', headerClass: 'w-[140px]', cellClass: 'w-[140px]' },
     { key: 'precio_venta_producto', label: 'Precio venta', sortable: true, align: 'right', headerClass: 'w-[140px]', cellClass: 'w-[140px]' },
     { key: 'tallas', label: 'Tallas', sortable: false, align: 'left', headerClass: 'hidden min-w-[150px] md:table-cell', cellClass: 'hidden min-w-[150px] md:table-cell' },
 ] as const;
@@ -642,8 +642,8 @@ const filtradas = computed(() =>
         }
         if (precioPreventaFiltro.value === 'con_precio' && precioVentaDe(producto) <= 0) return false;
         if (precioPreventaFiltro.value === 'sin_precio' && precioVentaDe(producto) > 0) return false;
-        if (costeProduccionFiltro.value === 'con_coste' && costeDe(producto) <= 0) return false;
-        if (costeProduccionFiltro.value === 'sin_coste' && costeDe(producto) > 0) return false;
+        if (costeProduccionFiltro.value === 'con_coste' && (producto.coste_produccion_ultimo ?? 0) <= 0) return false;
+        if (costeProduccionFiltro.value === 'sin_coste' && (producto.coste_produccion_ultimo ?? 0) > 0) return false;
         if (tallasFiltro.value === 'con' && !tieneTallas(producto)) return false;
         if (tallasFiltro.value === 'sin' && tieneTallas(producto)) return false;
         if (cantidadFiltro.value === 'con' && !tieneCantidad(producto)) return false;
@@ -659,7 +659,7 @@ const collator = new Intl.Collator('es', { numeric: true, sensitivity: 'base' })
 const valorOrden = (producto: any, key: string): any => {
     if (key === 'Estado') return producto._estado;
     // Se ordena por lo mismo que se muestra en la celda.
-    if (key === 'coste_produccion') return costeDe(producto);
+    if (key === 'coste_produccion') return Number(producto?.coste_produccion_ultimo ?? 0) || 0;
     if (key === 'precio_venta_producto') return precioVentaDe(producto);
     return producto[key];
 };
@@ -1226,7 +1226,7 @@ const recargar = () => {
                                 <td class="px-3 py-3 text-right align-top">
                                     <div class="flex flex-col items-end gap-0.5">
                                         <span class="font-semibold tabular-nums text-foreground">
-                                            {{ formatearPrecio(costeDe(producto), decimalesDe(costeDe(producto))) }}
+                                            {{ formatearPrecio(producto.coste_produccion_ultimo ?? 0, decimalesDe(producto.coste_produccion_ultimo ?? 0)) }}
                                         </span>
                                     </div>
                                 </td>

@@ -55,7 +55,7 @@ trait HasFichaDeTercero
     public const DIGITOS_MINIMOS_NIT = 7;
 
     /**
-     * Valores de la columna "proveedor o externa o macondas" del Excel: deciden
+     * Valores de la columna "Clasificación" del Excel: deciden
      * en qué tipo termina cada fila, pero no se guardan en la tabla.
      */
     public const CLASIFICACIONES = [

@@ -5,8 +5,15 @@ import Modal from '@/components/Modal.vue';
 import PrimaryButton from '@/components/PrimaryButton.vue';
 import SecondaryButton from '@/components/SecondaryButton.vue';
 import TextInput from '@/components/TextInput.vue';
+import AvisoMaterialesSinPrecio from '@/pages/OrdenProduccion/AvisoMaterialesSinPrecio.vue';
 import DistribucionTallasEditor from '@/pages/OrdenProduccion/DistribucionTallasEditor.vue';
-import { useMaterialesConcretos } from '@/composables/materialesConcretosOp';
+import {
+    normalizarTalla,
+    tallaDeMaterial,
+    useMaterialesConcretos,
+    type LineaFicha,
+    type ObjetivoConcreto,
+} from '@/composables/materialesConcretosOp';
 import { PencilSquareIcon, TrashIcon } from '@heroicons/vue/24/solid';
 import { useForm, usePage } from '@inertiajs/vue3';
 import { computed, nextTick, reactive, ref, watch, watchEffect } from 'vue';
@@ -114,57 +121,86 @@ const materialDe = (id: number) => opcionesMaterial.value.find((m: any) => Numbe
 
 const productoDe = (id: number) => opcionesProducto.value.find((p: any) => Number(p.id) === Number(id));
 
-// Materiales concretos (color o talla) elegidos por cada línea genérica de la
-// ficha: el kit, el faltante y el costo de la OP se calculan con ellos.
+/** La talla que trae un material objetivo: '' en una base, que produce en todas. */
+const tallaDelObjetivo = (id: number): string => tallaDeMaterial(materialDe(id));
+
+// Material concreto de cada línea genérica de la ficha: el hijo de la talla que
+// pide la orden. No se elige a mano, se deriva de la distribución por tallas, y
+// con él se calculan el kit, el faltante y el costo de la OP.
 const concretos = useMaterialesConcretos(() => props.losSelect?.materiales_familias || {});
 
 const fichaDe = (objetivoId: number, esMaterial: boolean) =>
     (esMaterial ? materialDe(objetivoId) : productoDe(objetivoId))?.ficha_materiales || [];
 
-const objetivosGenericos = computed(() =>
-    [
-        ...productosSel.map((p) => ({ id: p.id, nombre: p.nombre, esMaterial: false })),
-        ...materialesSel.map((m) => ({ id: m.id, nombre: m.nombre, esMaterial: true })),
-    ]
-        .map((objetivo) => ({
-            ...objetivo,
-            lineas: (fichaDe(objetivo.id, objetivo.esMaterial) as any[]).filter((linea) => linea.generico),
-        }))
-        .filter((objetivo) => objetivo.lineas.length),
-);
+/**
+ * Objetivos de la orden con las unidades que piden por talla. Una fila de talla
+ * sin producto (la del editor global) va al primer producto seleccionado, igual
+ * que hace el backend al resolver los concretos; un material procesado se produce
+ * por cantidad y sin talla.
+ */
+const objetivosDeLaOrden = computed<ObjetivoConcreto[]>(() => {
+    const destino = productosSel[0]?.id ?? 0;
+    const tallasPorProducto = new Map<number, Record<string, number>>();
 
-watch(objetivosGenericos, () => concretos.asegurarUnicos(objetivosGenericos.value), { deep: true });
+    for (const item of distribucion.items) {
+        const unidades = Number(item.cantidad_planificada) || 0;
+        const productoId = Number(item.producto_id) || destino;
+        if (unidades <= 0 || !productoId) continue;
 
-const faltanConcretos = computed(() =>
-    objetivosGenericos.value.some((objetivo) =>
-        objetivo.lineas.some((linea: any) => !concretos.concretoDe(objetivo.id, linea)),
-    ),
+        const talla = normalizarTalla(item.talla);
+        const porTalla = tallasPorProducto.get(productoId) ?? {};
+        porTalla[talla] = (porTalla[talla] || 0) + unidades;
+        tallasPorProducto.set(productoId, porTalla);
+    }
+
+    return [
+        ...productosSel.map((p) => ({
+            id: p.id,
+            nombre: p.nombre,
+            esMaterial: false,
+            lineas: fichaDe(p.id, false) as LineaFicha[],
+            unidades: tallasPorProducto.get(p.id) ?? {},
+        })),
+        ...materialesSel.map((m) => ({
+            id: m.id,
+            nombre: m.nombre,
+            esMaterial: true,
+            lineas: fichaDe(m.id, true) as LineaFicha[],
+            // Un hijo ya trae su talla en el material: con ella se deriva el hijo de
+            // las líneas genéricas. Una base produce en todas, así que va sin talla.
+            unidades: { [tallaDelObjetivo(m.id)]: Number(m.cantidad) || 0 },
+        })),
+    ];
+});
+
+const resolucion = computed(() => concretos.resolver(objetivosDeLaOrden.value));
+
+// Solo los objetivos cuya ficha declara bases de familia: son los que necesitan
+// el hijo de cada talla pedida.
+const objetivosConcretos = computed(() => resolucion.value.objetivos);
+
+// Cada talla pedida necesita su propio hijo de la familia; si falta el de alguna,
+// o si la orden todavía no tiene tallas, no se sabe qué material se va a gastar.
+const faltanConcretos = computed(
+    () => resolucion.value.tallasSinHijo.length > 0 || resolucion.value.sinTallas.length > 0,
 );
 
 // Ningún material que la orden va a gastar puede quedarse sin precio: la OP se
-// registraría costeada en cero. Mientras falta la elección no se juzga la línea,
-// porque el precio del genérico no existe a propósito (lo avisa faltanConcretos).
-const materialesSinPrecio = computed(() => {
-    const nombres = new Map<number, string>();
+// registraría costeada en cero.
+const materialesSinPrecio = computed(() => resolucion.value.sinPrecio);
 
-    const revisarFicha = (objetivoId: number, ficha: any[]) => {
-        (ficha || []).forEach((linea: any) => {
-            if (linea.generico && !concretos.concretoDe(objetivoId, linea)) return;
+// En los textos de los botones la lista completa no cabe: se nombran los
+// primeros y se cuenta el resto, que se ve entero en el aviso de la orden.
+const materialesSinPrecioResumen = computed(() => {
+    const nombres = materialesSinPrecio.value;
+    if (nombres.length <= 4) return nombres.join(' · ');
 
-            const material: any = concretos.materialDeLinea(objetivoId, linea);
-            if (precioMaterial(material) > 0) return;
-
-            nombres.set(Number(material.material_id), material.nombre || linea.nombre);
-        });
-    };
-
-    productosSel.forEach((p) => revisarFicha(p.id, productoDe(p.id)?.ficha_materiales));
-    materialesSel.forEach((m) => revisarFicha(m.id, materialDe(m.id)?.ficha_materiales));
-
-    return Array.from(nombres.entries())
-        .filter(([materialId]) => materialId > 0)
-        .map(([materialId, nombre]) => nombre || `material #${materialId}`);
+    return `${nombres.slice(0, 3).join(' · ')} y ${nombres.length - 3} más`;
 });
+
+// El servidor reporta bajo esta clave lo que falta para resolver los concretos,
+// aunque el formulario ya no la envíe: salen de las tallas de la orden.
+const errorConcretos = computed(() => (form.errors as Record<string, string>).materiales_concretos ?? '');
 
 const totalMateriales = computed(() =>
     materialesSel.reduce((total, m) => total + (Number(m.cantidad) || 0), 0),
@@ -196,7 +232,6 @@ const sincronizarMateriales = (ids: number[]) => {
 
     for (let i = materialesSel.length - 1; i >= 0; i--) {
         if (!ids.includes(materialesSel[i].id)) {
-            concretos.olvidar(materialesSel[i].id);
             materialesSel.splice(i, 1);
         }
     }
@@ -210,12 +245,10 @@ const cambiarModo = (modo: 'producto' | 'material') => {
     modoObjetivo.value = modo;
     if (modo === 'material') {
         selIds.value = [];
-        productosSel.forEach((p) => concretos.olvidar(p.id));
         productosSel.splice(0, productosSel.length);
         distribucion.items = [];
     } else {
         materialesSelIds.value = [];
-        materialesSel.forEach((m) => concretos.olvidar(m.id));
         materialesSel.splice(0, materialesSel.length);
     }
 };
@@ -228,80 +261,16 @@ const totalCantidadDistribucionProducto = (productoId: number) => {
     return distribucionPorProducto(productoId).reduce((acc, item) => acc + (Number(item.cantidad_planificada) || 0), 0);
 };
 
-const resumenMateriales = computed(() => {
-    const mapa = new Map<
-        number,
-        {
-            material_id: number;
-            nombre: string;
-            necesita: number;
-            fisico: number;
-            pendiente: number;
-            comprometido: number;
-            proyectado: number;
-            unidad: string;
-            productores: any[];
-        }
-    >();
+// Consumo, inventario y costo de los materiales que la orden va a gastar: los
+// hijos de cada talla pedida en las líneas genéricas y el material de la ficha en
+// las demás.
+const resumenMateriales = computed(() =>
+    [...resolucion.value.filas].sort((a, b) => b.necesita - b.proyectado - (a.necesita - a.proyectado)),
+);
 
-    const sumarFicha = (objetivoId: number, ficha: any[], cantidad: number) => {
-        (ficha || []).forEach((linea: any) => {
-            const m: any = concretos.materialDeLinea(objetivoId, linea);
-            const actual = mapa.get(m.material_id) ?? {
-                material_id: m.material_id,
-                nombre: m.nombre,
-                necesita: 0,
-                fisico: Number(m.fisico ?? m.existencia_actual) || 0,
-                pendiente: Number(m.pendiente) || 0,
-                comprometido: Number(m.comprometido) || 0,
-                proyectado: Number(m.proyectado) || 0,
-                unidad: m.unidad_medida || '',
-                productores: (m.productores || []).filter((p: any) => Number(p.pendiente) > 0),
-            };
-            actual.necesita += (Number(m.consumo_estandar) || 0) * cantidad;
-            mapa.set(m.material_id, actual);
-        });
-    };
-
-    productosSel.forEach((p) => {
-        sumarFicha(p.id, productoDe(p.id)?.ficha_materiales, totalCantidadDistribucionProducto(p.id));
-    });
-
-    materialesSel.forEach((m) => {
-        sumarFicha(m.id, materialDe(m.id)?.ficha_materiales, Number(m.cantidad) || 0);
-    });
-
-    return Array.from(mapa.values()).sort(
-        (a, b) => b.necesita - b.proyectado - (a.necesita - a.proyectado),
-    );
-});
-
-// Costo de los materiales por las cantidades distribuidas de cada producto.
-// El precio es el que usa el parámetro costos_promedio (promedio o último);
-// sin él, se conserva el costo teórico digitado en la ficha.
-const precioMaterial = (m: any) =>
-    m.precio_unitario !== undefined && m.precio_unitario !== null
-        ? Number(m.precio_unitario) || 0
-        : Number(m.costo_asociado_teorico) || 0;
-
-const costoFichas = computed(() => {
-    const costoDeFicha = (objetivoId: number, ficha: any[]) =>
-        (ficha || []).reduce((suma: number, linea: any) => {
-            const m: any = concretos.materialDeLinea(objetivoId, linea);
-
-            return suma + (Number(m.consumo_estandar) || 0) * precioMaterial(m);
-        }, 0);
-
-    const costoProductos = productosSel.reduce((total, p) => {
-        return total + costoDeFicha(p.id, productoDe(p.id)?.ficha_materiales) * totalCantidadDistribucionProducto(p.id);
-    }, 0);
-
-    const costoMateriales = materialesSel.reduce((total, m) => {
-        return total + costoDeFicha(m.id, materialDe(m.id)?.ficha_materiales) * (Number(m.cantidad) || 0);
-    }, 0);
-
-    return costoProductos + costoMateriales;
-});
+// El precio es el que usa el parámetro costos_promedio (promedio o último); sin
+// él, se conserva el costo teórico digitado en la ficha.
+const costoFichas = computed(() => resolucion.value.costo);
 
 const costoProceso = computed(() => Number(form.costo_proceso) || 0);
 const costoTotal = computed(() => costoFichas.value + costoProceso.value);
@@ -329,7 +298,7 @@ const puedePasarALista = computed(
 );
 
 // El botón «Guardar» se bloquea mientras falte algo obligatorio: objetivo de la
-// orden, materiales concretos de la ficha, su precio, taller/empresa externa
+// orden, el material hijo de cada talla pedida, su precio, taller/empresa externa
 // según el tipo o una cantidad planificada mayor que cero.
 const tallerRequerido = computed(() => form.tipo !== 'externa' && !form.taller_id);
 const empresaExternaRequerida = computed(() => form.tipo === 'externa' && !form.empresa_externa_id);
@@ -350,11 +319,31 @@ const puedeGuardar = computed(
         !cantidadInvalida.value,
 );
 
+// Qué falta para saber qué material se gasta: el hijo de una talla pedida o las
+// tallas de la orden.
+const motivoFaltanConcretos = computed(() => {
+    const { tallasSinHijo, sinTallas } = resolucion.value;
+    const partes: string[] = [];
+
+    if (tallasSinHijo.length) {
+        partes.push(
+            'Falta el material hijo de ' +
+                tallasSinHijo.map((falta) => `${falta.familia} talla ${falta.talla} (${falta.objetivo})`).join(' · ') +
+                '.',
+        );
+    }
+    if (sinTallas.length) {
+        partes.push('Sin tallas asignadas no se sabe qué hijo se gasta en ' + sinTallas.join(' · ') + '.');
+    }
+
+    return partes.join(' ');
+});
+
 const motivoNoGuardar = computed(() => {
     if (sinObjetivos.value) return 'Selecciona el producto o el material procesado de la orden.';
-    if (faltanConcretos.value) return 'Faltan materiales concretos por elegir.';
+    if (faltanConcretos.value) return motivoFaltanConcretos.value;
     if (materialesSinPrecio.value.length) {
-        return 'Sin precio registrado: ' + materialesSinPrecio.value.join(' · ') + '.';
+        return 'Sin precio registrado: ' + materialesSinPrecioResumen.value + '.';
     }
     if (tallerRequerido.value) return 'Selecciona el taller de la orden.';
     if (empresaExternaRequerida.value) return 'Selecciona la empresa externa de la orden.';
@@ -364,9 +353,9 @@ const motivoNoGuardar = computed(() => {
 
 const motivoNoPasarALista = computed(() => {
     if (sinObjetivos.value) return 'Selecciona el producto o el material procesado de la orden.';
-    if (faltanConcretos.value) return 'Faltan materiales concretos por elegir.';
+    if (faltanConcretos.value) return motivoFaltanConcretos.value;
     if (materialesSinPrecio.value.length) {
-        return 'Sin precio registrado: ' + materialesSinPrecio.value.join(' · ') + '.';
+        return 'Sin precio registrado: ' + materialesSinPrecioResumen.value + '.';
     }
     if (!sinExistenciaParaLista.value.length) return '';
 
@@ -396,7 +385,6 @@ const form = useForm({
     productos_cantidad: {} as Record<number, number>,
     materiales: [] as number[],
     materiales_cantidad: {} as Record<number, number>,
-    materiales_concretos: {} as Record<number, Record<number, number>>,
     pasar_a_lista: 0,
 });
 
@@ -532,7 +520,6 @@ const sincronizarProductos = (ids: number[]) => {
     for (let i = productosSel.length - 1; i >= 0; i--) {
         if (!ids.includes(productosSel[i].id)) {
             quitarTallasDeProducto(productosSel[i].id);
-            concretos.olvidar(productosSel[i].id);
             productosSel.splice(i, 1);
         }
     }
@@ -566,16 +553,10 @@ const closeModal = () => {
     materialesSel.length = 0;
     materialesSelIds.value = [];
     modoObjetivo.value = 'producto';
-    concretos.cargar(null);
 };
 
 const prepararPayload = () => {
     form.grupo_tallas = grupoTallas.value;
-    form.materiales_concretos = concretos.payload(
-        modoObjetivo.value === 'material'
-            ? materialesSel.map((m) => m.id)
-            : productosSel.map((p) => p.id),
-    );
 
     if (modoObjetivo.value === 'material') {
         form.productos = [];
@@ -655,7 +636,6 @@ watchEffect(() => {
             form.observaciones = b.observaciones ?? '';
 
             prefillBorrador.value = true;
-            concretos.cargar(b.materiales_concretos);
             const materialesBorrador = ((b.materiales || []) as any[]).map((m) => ({
                 id: Number(m.id),
                 nombre: m.codigo_material
@@ -762,7 +742,7 @@ watch(
                     </button>
                 </div>
 
-                <div class="grid grid-cols-1 gap-6 md:grid-cols-3">
+                <div class="grid grid-cols-1 gap-6 md:grid-cols-3 xl:grid-cols-5">
                     <div>
                         <InputLabel for="numero_op" :value="lang().t('app.label.numero_op') || 'Número OP'" />
                         <TextInput
@@ -800,7 +780,7 @@ watch(
                                 type="button"
                                 @click="form.tipo = 'taller'"
                                 :class="[
-                                    'h-10 rounded-md border text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none',
+                                    'h-9 rounded-md border text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none',
                                     form.tipo === 'taller'
                                         ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
                                         : 'border-gray-300 bg-white text-gray-700 hover:border-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:border-gray-600',
@@ -813,7 +793,7 @@ watch(
                                 type="button"
                                 @click="form.tipo = 'externa'"
                                 :class="[
-                                    'h-10 rounded-md border text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none',
+                                    'h-9 rounded-md border text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none',
                                     form.tipo === 'externa'
                                         ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
                                         : 'border-gray-300 bg-white text-gray-700 hover:border-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:border-gray-600',
@@ -858,22 +838,6 @@ watch(
                         <InputError class="mt-2" :message="form.errors.empresa_externa_id" />
                     </div>
 
-                    <div>
-                        <InputLabel value="Costo del proceso" />
-                        <div
-                            class="mt-1 flex h-10 w-full items-center justify-between rounded-md border border-gray-200 bg-gray-50 px-3 dark:border-gray-700 dark:bg-gray-900/40"
-                        >
-                            <span class="text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-100">
-                                {{ formatdinero(costoProcesoDerivado) }}
-                            </span>
-                            <span class="text-[11px] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-500">
-                                Automático
-                            </span>
-                        </div>
-                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                            Suma de los procesos de cada producto de la OP por su cantidad planificada. Se recalcula solo.
-                        </p>
-                    </div>
 
                     <div class="md:col-span-2">
                         <InputLabel for="observaciones" :value="lang().t('app.label.observaciones') || 'Observaciones'" />
@@ -920,296 +884,337 @@ watch(
                     </div>
                 </div>
 
-                <!-- Productos de la orden -->
-                <div v-if="modoObjetivo === 'producto'" class="mt-6 rounded-lg border border-gray-200 bg-gray-50/50 p-4 dark:border-gray-700 dark:bg-gray-800/40">
-                    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                            <h3 class="flex flex-wrap items-center gap-2 text-sm font-semibold text-gray-800 dark:text-gray-200">
-                                Productos de la orden
-                                <span v-if="productosSel.length" class="font-normal text-gray-500 dark:text-gray-400"> ({{ productosSel.length }}) </span>
-                                <span
-                                    class="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200 ring-inset dark:bg-indigo-950/40 dark:text-indigo-300 dark:ring-indigo-800/60"
-                                    title="Solo aparecen los productos que tienen ficha de producto y al menos un proceso."
-                                >
-                                    Solo con ficha y proceso
-                                </span>
-                            </h3>
-                            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                Solo aparecen los productos que tienen ficha de producto y un proceso asociado.
-                            </p>
-                        </div>
-                        <div class="text-right">
-                            <span class="block text-xs text-gray-500 dark:text-gray-400">Cantidad planificada (suma de tallas):</span>
-                            <span class="text-lg font-bold text-gray-900 dark:text-gray-100">{{ totalTallas }}</span>
-                        </div>
-                    </div>
-
-                    <v-select
-                        multiple
-                        class="block w-full"
-                        :options="opcionesProducto"
-                        label="name"
-                        :reduce="(item: any) => item.id"
-                        v-model="selIds"
-                        placeholder="Buscar y seleccionar productos..."
-                    />
-
-                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                        Solo se muestran los productos con ficha de producto (ficha técnica) y al menos un proceso asociado; los demás no generan requerimiento de materiales ni costo de proceso.
-                    </p>
-                    <p
-                        v-if="!opcionesProducto.length"
-                        class="mt-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400"
+                <!-- Material concreto de la orden (mitad izquierda) y productos o materiales (mitad derecha) -->
+                <div class="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
+                    <!-- El hijo de cada talla pedida: no se elige, se deriva -->
+                    <div
+                        v-if="objetivosConcretos.length"
+                        class="rounded-lg border border-sky-200 bg-sky-50/40 p-4 dark:border-sky-900/60 dark:bg-sky-950/20"
                     >
-                        No hay productos con ficha de producto y proceso asociado, por eso no aparece ninguno en la lista. Crea la ficha de producto
-                        y asigna el proceso desde el producto antes de registrar una OP.
-                    </p>
+                        <h3 class="text-sm font-semibold text-gray-800 dark:text-gray-200">Material concreto de la orden</h3>
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            La ficha declara las bases de familia (COM-CAP-078) y lo que se gasta es el hijo de cada talla que
+                            pide la orden: si se piden 2 pares de la talla 33, se necesitan 2 de COM-CAP-078-33. Por eso cada
+                            talla necesita su propio material hijo y, si falta alguno, la orden no se puede registrar. Los
+                            materiales sin base arriba se consumen tal como están.
+                        </p>
 
-                    <div v-if="productosSel.length" class="mt-3 overflow-x-auto">
-                        <table class="w-full text-sm">
-                            <thead>
-                                <tr
-                                    class="border-b border-gray-200 text-left text-xs tracking-wide text-gray-500 uppercase dark:border-gray-700 dark:text-gray-400"
+                        <div class="mt-3 space-y-3">
+                            <div
+                                v-for="objetivo in objetivosConcretos"
+                                :key="`${objetivo.esMaterial ? 'm' : 'p'}-${objetivo.id}`"
+                                class="rounded-md border border-sky-200 bg-white p-3 dark:border-sky-900/50 dark:bg-gray-900/40"
+                            >
+                                <p class="text-xs font-semibold tracking-wide text-gray-600 uppercase dark:text-gray-300">
+                                    {{ objetivo.nombre }}
+                                </p>
+                                <p v-if="objetivo.sinTallas" class="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                                    Sin tallas asignadas: define la distribución por tallas para saber qué material se gasta.
+                                </p>
+
+                                <div
+                                    v-for="linea in objetivo.lineas"
+                                    :key="linea.material_id"
+                                    class="mt-2 border-t border-sky-100 pt-2 first:mt-0 first:border-0 first:pt-0 dark:border-sky-900/40"
                                 >
-                                    <th class="w-10 py-2 pr-2"></th>
-                                    <th class="py-2 pr-2">Producto</th>
-                                    <th class="w-28 py-2 pr-2">Cantidad</th>
-                                    <th class="py-2 pr-2">Distribución por Tallas</th>
-                                    <th class="w-10 py-2"></th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr v-for="p in productosSel" :key="p.id" class="border-b border-gray-100 align-top dark:border-gray-700/60">
-                                    <td class="py-3 pr-2">
-                                        <input
-                                            type="checkbox"
-                                            class="text-primary dark:text-primary focus:ring-primary/80 dark:focus:ring-primary dark:checked:bg-primary dark:checked:border-primary rounded border-gray-300 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-offset-gray-800"
-                                            :checked="selIds.includes(p.id)"
-                                            @change="toggleProducto(p.id)"
-                                        />
-                                    </td>
-                                    <td class="py-3 pr-2 font-medium text-gray-800 dark:text-gray-200">
-                                        {{ p.nombre }}
-                                    </td>
-                                    <td class="py-3 pr-2">
-                                        <span class="font-semibold text-gray-900 dark:text-gray-100" title="Suma de las cantidades de sus tallas">
-                                            {{ totalCantidadDistribucionProducto(p.id) }}
-                                        </span>
-                                    </td>
-                                    <td class="py-3 pr-2">
-                                        <div class="flex flex-wrap items-center gap-1.5">
-                                            <template v-if="distribucionPorProducto(p.id).length">
-                                                <span
-                                                    v-for="(item, idx) in distribucionPorProducto(p.id)"
-                                                    :key="item.id ?? `dp-${p.id}-${idx}`"
-                                                    class="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300"
-                                                    :title="`Talla ${item.talla}: ${item.cantidad_planificada} unidades`"
-                                                >
-                                                    <span class="mr-1 font-semibold">{{ item.talla }}:</span>
-                                                    <span>{{ item.cantidad_planificada }}</span>
-                                                </span>
-                                                <span class="ml-1 text-xs font-medium text-gray-400 dark:text-gray-500">
-                                                    (Total: {{ totalCantidadDistribucionProducto(p.id) }})
-                                                </span>
-                                            </template>
-                                            <span v-else class="text-xs text-gray-400 italic dark:text-gray-500"> Sin tallas asignadas </span>
-
-                                            <button
-                                                type="button"
-                                                @click="abrirModalDistribucionProducto(p.id)"
-                                                class="ml-2 inline-flex items-center gap-1 rounded border border-indigo-300 bg-white px-2 py-0.5 text-xs font-medium text-indigo-600 shadow-xs transition hover:bg-indigo-50 dark:border-indigo-700 dark:bg-gray-800 dark:text-indigo-400 dark:hover:bg-indigo-950/60"
-                                                title="Editar distribución específica de este producto"
-                                            >
-                                                <PencilSquareIcon class="h-3.5 w-3.5" />
-                                                <span>Editar tallas</span>
-                                            </button>
-                                        </div>
-                                    </td>
-                                    <td class="py-3">
-                                        <button
-                                            type="button"
-                                            @click="quitarProducto(p.id)"
-                                            class="rounded-md p-1.5 text-red-500 transition hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
-                                            title="Quitar producto"
-                                        >
-                                            <TrashIcon class="h-4 w-4" />
-                                        </button>
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <p v-else class="mt-3 text-sm text-amber-600 dark:text-amber-400">
-                        No hay productos seleccionados.
-                    </p>
-
-                    <InputError class="mt-2" :message="form.errors.productos" />
-                    <InputError class="mt-1" :message="form.errors.cantidad_planificada" />
-                </div>
-
-                <!-- Materiales procesados de la orden -->
-                <div v-else class="mt-6 rounded-lg border border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900/60 dark:bg-amber-950/20">
-                    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <h3 class="text-sm font-semibold text-gray-800 dark:text-gray-200">
-                            Materiales procesados de la orden
-                            <span v-if="materialesSel.length" class="font-normal text-gray-500 dark:text-gray-400">
-                                ({{ materialesSel.length }})
-                            </span>
-                        </h3>
-                        <div class="text-right">
-                            <span class="block text-xs text-gray-500 dark:text-gray-400">Cantidad planificada:</span>
-                            <span class="text-lg font-bold text-gray-900 dark:text-gray-100">{{ totalMateriales }}</span>
-                        </div>
-                    </div>
-
-                    <v-select
-                        multiple
-                        class="block w-full"
-                        :options="opcionesMaterial"
-                        label="name"
-                        :reduce="(item: any) => item.id"
-                        v-model="materialesSelIds"
-                        placeholder="Buscar y seleccionar materiales procesados..."
-                    />
-
-                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                        Solo se muestran materiales marcados como procesados y con ficha técnica.
-                    </p>
-                    <p v-if="!opcionesMaterial.length" class="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200">
-                        No hay materiales procesados con ficha técnica. Crea la ficha desde el material antes de registrar una OP.
-                    </p>
-
-                    <div v-if="materialesSel.length" class="mt-3 overflow-x-auto">
-                        <table class="w-full text-sm">
-                            <thead>
-                                <tr class="border-b border-amber-200 text-left text-xs tracking-wide text-gray-500 uppercase dark:border-amber-900/60 dark:text-gray-400">
-                                    <th class="w-10 py-2 pr-2"></th>
-                                    <th class="py-2 pr-2">Material</th>
-                                    <th class="w-28 py-2 pr-2">Cantidad</th>
-                                    <th class="py-2 pr-2">Ficha técnica</th>
-                                    <th class="w-10 py-2"></th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr v-for="m in materialesSel" :key="m.id" class="border-b border-amber-100 align-top dark:border-amber-900/40">
-                                    <td class="py-3 pr-2">
-                                        <input
-                                            type="checkbox"
-                                            class="text-primary focus:ring-primary/80 rounded border-gray-300 shadow-sm dark:border-gray-700 dark:bg-gray-900"
-                                            :checked="materialesSelIds.includes(m.id)"
-                                            @change="materialesSelIds = materialesSelIds.includes(m.id)
-                                                ? materialesSelIds.filter((id) => id !== m.id)
-                                                : [...materialesSelIds, m.id]"
-                                        />
-                                    </td>
-                                    <td class="py-3 pr-2 font-medium text-gray-800 dark:text-gray-200">{{ m.nombre }}</td>
-                                    <td class="py-3 pr-2">
-                                        <div class="flex items-center gap-1.5">
-                                            <input
-                                                v-model="m.cantidad"
-                                                type="number"
-                                                min="1"
-                                                step="1"
-                                                class="w-20 rounded-md border-gray-300 text-sm shadow-sm focus:border-amber-500 focus:ring-amber-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                                            />
-                                            <span class="text-xs text-gray-500 dark:text-gray-400">{{ m.unidad }}</span>
-                                        </div>
-                                    </td>
-                                    <td class="py-3 pr-2 text-xs text-gray-600 dark:text-gray-300">
-                                        {{ materialDe(m.id)?.ficha?.nombre || '—' }}
-                                        <span class="block text-gray-400 dark:text-gray-500">
-                                            {{ (materialDe(m.id)?.ficha_materiales || []).length }} componente(s)
-                                        </span>
-                                    </td>
-                                    <td class="py-3">
-                                        <button
-                                            type="button"
-                                            @click="materialesSelIds = materialesSelIds.filter((id) => id !== m.id)"
-                                            class="rounded-md p-1.5 text-red-500 transition hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
-                                            title="Quitar material"
-                                        >
-                                            <TrashIcon class="h-4 w-4" />
-                                        </button>
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <p v-else class="mt-3 text-sm text-amber-600 dark:text-amber-400">
-                        Selecciona al menos un material procesado para registrar la orden.
-                    </p>
-
-                    <InputError class="mt-2" :message="form.errors.materiales" />
-                    <InputError class="mt-1" :message="form.errors.materiales_cantidad" />
-                    <InputError class="mt-1" :message="form.errors.cantidad_planificada" />
-                </div>
-
-                <!-- Material concreto (color o talla) de cada línea genérica -->
-                <div
-                    v-if="objetivosGenericos.length"
-                    class="mt-6 rounded-lg border border-sky-200 bg-sky-50/40 p-4 dark:border-sky-900/60 dark:bg-sky-950/20"
-                >
-                    <h3 class="text-sm font-semibold text-gray-800 dark:text-gray-200">
-                        Material concreto de la orden
-                    </h3>
-                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                        La ficha declara las bases de familia (por ejemplo COM-CAP-055); aquí se define el material con el
-                        color o la talla que realmente se va a gastar en esta OP, que debe ser un hijo de esa base
-                        (COM-CAP-055-01, COM-CAP-055-02, ...). Los materiales sin base arriba se consumen tal como están,
-                        sin elección. El inventario, el faltante y el costo se calculan con el material elegido, que debe
-                        tener su precio registrado.
-                    </p>
-
-                    <div class="mt-3 space-y-4">
-                        <div
-                            v-for="objetivo in objetivosGenericos"
-                            :key="`${objetivo.esMaterial ? 'm' : 'p'}-${objetivo.id}`"
-                            class="rounded-md border border-sky-200 bg-white p-3 dark:border-sky-900/50 dark:bg-gray-900/40"
-                        >
-                            <p class="text-xs font-semibold tracking-wide text-gray-600 uppercase dark:text-gray-300">
-                                {{ objetivo.nombre }}
-                            </p>
-                            <div class="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                                <div v-for="linea in objetivo.lineas" :key="linea.material_id">
-                                    <label class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
+                                    <p class="text-xs font-medium text-gray-700 dark:text-gray-300">
                                         {{ linea.nombre }}
                                         <span class="text-gray-400 dark:text-gray-500">
-                                            · {{ Number(linea.consumo_estandar) || 0 }} {{ linea.unidad_medida || 'u' }} por unidad
+                                            · {{ linea.consumo_estandar }} {{ linea.unidad || 'u' }} por unidad
                                         </span>
-                                    </label>
-                                    <v-select
-                                        v-if="concretos.opcionesDe(linea).length"
-                                        class="block w-full"
-                                        :options="concretos.opcionesDe(linea)"
-                                        label="name"
-                                        :reduce="(item: any) => item.id"
-                                        :model-value="concretos.elecciones[objetivo.id]?.[linea.material_id] ?? null"
-                                        @update:model-value="concretos.elegir(objetivo.id, linea.material_id, $event)"
-                                        placeholder="Elegir material..."
-                                    />
+                                    </p>
+                                    <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                                        <span
+                                            v-for="entrada in linea.porTalla"
+                                            :key="entrada.talla"
+                                            class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium"
+                                            :class="
+                                                entrada.hijo
+                                                    ? 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/60 dark:bg-sky-950/40 dark:text-sky-300'
+                                                    : 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
+                                            "
+                                            :title="
+                                                entrada.hijo
+                                                    ? `${entrada.unidades} unidad(es) de la talla ${entrada.talla} gastan ${entrada.hijo.codigo_material}`
+                                                    : `No existe el material hijo de ${linea.familia} para la talla ${entrada.talla}`
+                                            "
+                                        >
+                                            <span class="mr-1 font-semibold">{{ entrada.talla }}:</span>
+                                            <span v-if="entrada.hijo">{{ entrada.hijo.codigo_material }}</span>
+                                            <span v-else>sin material hijo</span>
+                                            <span v-if="entrada.hijo" class="ml-1 opacity-70">×{{ entrada.unidades }}</span>
+                                        </span>
+                                    </div>
                                     <p
-                                        v-else
-                                        class="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200"
+                                        v-if="!concretos.hijosDe(linea.familia).length"
+                                        class="mt-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200"
                                     >
-                                        No hay materiales concretos de la familia {{ linea.familia }}. Crea el material con su color o
+                                        La familia {{ linea.familia }} no tiene ningún material hijo registrado. Créalo con su
                                         talla antes de registrar la OP.
                                     </p>
                                 </div>
                             </div>
                         </div>
+
+                        <p v-if="faltanConcretos" class="mt-2 text-xs font-medium text-amber-700 dark:text-amber-400">
+                            {{ motivoFaltanConcretos }} Sin resolverlo, la orden no se puede registrar.
+                        </p>
+                        <AvisoMaterialesSinPrecio v-if="materialesSinPrecio.length" :filas="resumenMateriales" class="mt-2" />
+                        <InputError class="mt-2" :message="errorConcretos" />
                     </div>
 
-                    <p v-if="faltanConcretos" class="mt-2 text-xs font-medium text-amber-700 dark:text-amber-400">
-                        Faltan materiales concretos por elegir; sin ellos la orden no se puede registrar.
-                    </p>
-                    <p
-                        v-if="materialesSinPrecio.length"
-                        class="mt-2 text-xs font-medium text-rose-700 dark:text-rose-400"
+                    <!-- Productos de la orden -->
+                    <div
+                        v-if="modoObjetivo === 'producto'"
+                        class="rounded-lg border border-gray-200 bg-gray-50/50 p-4 dark:border-gray-700 dark:bg-gray-800/40"
+                        :class="{ 'lg:col-span-2': !objetivosConcretos.length }"
                     >
-                        Sin precio registrado: {{ materialesSinPrecio.join(' · ') }}. La orden se costearía en cero, así que
-                        hay que registrar el precio del material antes de guardarla.
-                    </p>
-                    <InputError class="mt-2" :message="form.errors.materiales_concretos" />
+                        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h3 class="flex flex-wrap items-center gap-2 text-sm font-semibold text-gray-800 dark:text-gray-200">
+                                    Productos de la orden
+                                    <span v-if="productosSel.length" class="font-normal text-gray-500 dark:text-gray-400">
+                                        ({{ productosSel.length }})
+                                    </span>
+                                    <span
+                                        class="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200 ring-inset dark:bg-indigo-950/40 dark:text-indigo-300 dark:ring-indigo-800/60"
+                                        title="Solo aparecen los productos que tienen ficha de producto y al menos un proceso."
+                                    >
+                                        Solo con ficha y proceso
+                                    </span>
+                                </h3>
+                                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                    Solo aparecen los productos que tienen ficha de producto y un proceso asociado. Las tallas
+                                    que pidas aquí deciden el material que se gasta.
+                                </p>
+                            </div>
+                            <div class="text-right">
+                                <span class="block text-xs text-gray-500 dark:text-gray-400">Cantidad planificada (suma de tallas):</span>
+                                <span class="text-lg font-bold text-gray-900 dark:text-gray-100">{{ totalTallas }}</span>
+                            </div>
+                        </div>
+
+                        <v-select
+                            multiple
+                            class="block w-full"
+                            :options="opcionesProducto"
+                            label="name"
+                            :reduce="(item: any) => item.id"
+                            v-model="selIds"
+                            placeholder="Buscar y seleccionar productos..."
+                        />
+
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            Solo se muestran los productos con ficha de producto (ficha técnica) y al menos un proceso asociado;
+                            los demás no generan requerimiento de materiales ni costo de proceso.
+                        </p>
+                        <p
+                            v-if="!opcionesProducto.length"
+                            class="mt-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-400"
+                        >
+                            No hay productos con ficha de producto y proceso asociado, por eso no aparece ninguno en la lista.
+                            Crea la ficha de producto y asigna el proceso desde el producto antes de registrar una OP.
+                        </p>
+
+                        <div v-if="productosSel.length" class="mt-3 overflow-x-auto">
+                            <table class="w-full text-sm">
+                                <thead>
+                                    <tr
+                                        class="border-b border-gray-200 text-left text-xs tracking-wide text-gray-500 uppercase dark:border-gray-700 dark:text-gray-400"
+                                    >
+                                        <th class="w-10 py-2 pr-2"></th>
+                                        <th class="py-2 pr-2">Producto</th>
+                                        <th class="w-20 py-2 pr-2">Cantidad</th>
+                                        <th class="py-2 pr-2">Distribución por Tallas</th>
+                                        <th class="w-10 py-2"></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr
+                                        v-for="p in productosSel"
+                                        :key="p.id"
+                                        class="border-b border-gray-100 align-top dark:border-gray-700/60"
+                                    >
+                                        <td class="py-3 pr-2">
+                                            <input
+                                                type="checkbox"
+                                                class="text-primary dark:text-primary focus:ring-primary/80 dark:focus:ring-primary dark:checked:bg-primary dark:checked:border-primary rounded border-gray-300 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-offset-gray-800"
+                                                :checked="selIds.includes(p.id)"
+                                                @change="toggleProducto(p.id)"
+                                            />
+                                        </td>
+                                        <td class="py-3 pr-2 font-medium text-gray-800 dark:text-gray-200">
+                                            {{ p.nombre }}
+                                        </td>
+                                        <td class="py-3 pr-2">
+                                            <span
+                                                class="font-semibold text-gray-900 dark:text-gray-100"
+                                                title="Suma de las cantidades de sus tallas"
+                                            >
+                                                {{ totalCantidadDistribucionProducto(p.id) }}
+                                            </span>
+                                        </td>
+                                        <td class="py-3 pr-2">
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                <template v-if="distribucionPorProducto(p.id).length">
+                                                    <span
+                                                        v-for="(item, idx) in distribucionPorProducto(p.id)"
+                                                        :key="item.id ?? `dp-${p.id}-${idx}`"
+                                                        class="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                                        :title="`Talla ${item.talla}: ${item.cantidad_planificada} unidades`"
+                                                    >
+                                                        <span class="mr-1 font-semibold">{{ item.talla }}:</span>
+                                                        <span>{{ item.cantidad_planificada }}</span>
+                                                    </span>
+                                                    <span class="ml-1 text-xs font-medium text-gray-400 dark:text-gray-500">
+                                                        (Total: {{ totalCantidadDistribucionProducto(p.id) }})
+                                                    </span>
+                                                </template>
+                                                <span v-else class="text-xs text-gray-400 italic dark:text-gray-500">
+                                                    Sin tallas asignadas
+                                                </span>
+
+                                                <button
+                                                    type="button"
+                                                    @click="abrirModalDistribucionProducto(p.id)"
+                                                    class="ml-2 inline-flex items-center gap-1 rounded border border-indigo-300 bg-white px-2 py-0.5 text-xs font-medium text-indigo-600 shadow-xs transition hover:bg-indigo-50 dark:border-indigo-700 dark:bg-gray-800 dark:text-indigo-400 dark:hover:bg-indigo-950/60"
+                                                    title="Editar distribución específica de este producto"
+                                                >
+                                                    <PencilSquareIcon class="h-3.5 w-3.5" />
+                                                    <span>Editar tallas</span>
+                                                </button>
+                                            </div>
+                                        </td>
+                                        <td class="py-3">
+                                            <button
+                                                type="button"
+                                                @click="quitarProducto(p.id)"
+                                                class="rounded-md p-1.5 text-red-500 transition hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
+                                                title="Quitar producto"
+                                            >
+                                                <TrashIcon class="h-4 w-4" />
+                                            </button>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <p v-else class="mt-3 text-sm text-amber-600 dark:text-amber-400">No hay productos seleccionados.</p>
+
+                        <InputError class="mt-2" :message="form.errors.productos" />
+                        <InputError class="mt-1" :message="form.errors.cantidad_planificada" />
+                    </div>
+
+                    <!-- Materiales procesados de la orden -->
+                    <div
+                        v-else
+                        class="rounded-lg border border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900/60 dark:bg-amber-950/20 lg:col-span-2"
+                    >
+                        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                                Materiales procesados de la orden
+                                <span v-if="materialesSel.length" class="font-normal text-gray-500 dark:text-gray-400">
+                                    ({{ materialesSel.length }})
+                                </span>
+                            </h3>
+                            <div class="text-right">
+                                <span class="block text-xs text-gray-500 dark:text-gray-400">Cantidad planificada:</span>
+                                <span class="text-lg font-bold text-gray-900 dark:text-gray-100">{{ totalMateriales }}</span>
+                            </div>
+                        </div>
+
+                        <v-select
+                            multiple
+                            class="block w-full"
+                            :options="opcionesMaterial"
+                            label="name"
+                            :reduce="(item: any) => item.id"
+                            v-model="materialesSelIds"
+                            placeholder="Buscar y seleccionar materiales procesados..."
+                        />
+
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            Solo se muestran materiales marcados como procesados y con ficha técnica.
+                        </p>
+                        <p
+                            v-if="!opcionesMaterial.length"
+                            class="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200"
+                        >
+                            No hay materiales procesados con ficha técnica. Crea la ficha desde el material antes de registrar una OP.
+                        </p>
+
+                        <div v-if="materialesSel.length" class="mt-3 overflow-x-auto">
+                            <table class="w-full text-sm">
+                                <thead>
+                                    <tr
+                                        class="border-b border-amber-200 text-left text-xs tracking-wide text-gray-500 uppercase dark:border-amber-900/60 dark:text-gray-400"
+                                    >
+                                        <th class="w-10 py-2 pr-2"></th>
+                                        <th class="py-2 pr-2">Material</th>
+                                        <th class="w-28 py-2 pr-2">Cantidad</th>
+                                        <th class="py-2 pr-2">Ficha técnica</th>
+                                        <th class="w-10 py-2"></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr
+                                        v-for="m in materialesSel"
+                                        :key="m.id"
+                                        class="border-b border-amber-100 align-top dark:border-amber-900/40"
+                                    >
+                                        <td class="py-3 pr-2">
+                                            <input
+                                                type="checkbox"
+                                                class="text-primary focus:ring-primary/80 rounded border-gray-300 shadow-sm dark:border-gray-700 dark:bg-gray-900"
+                                                :checked="materialesSelIds.includes(m.id)"
+                                                @change="
+                                                    materialesSelIds = materialesSelIds.includes(m.id)
+                                                        ? materialesSelIds.filter((id) => id !== m.id)
+                                                        : [...materialesSelIds, m.id]
+                                                "
+                                            />
+                                        </td>
+                                        <td class="py-3 pr-2 font-medium text-gray-800 dark:text-gray-200">{{ m.nombre }}</td>
+                                        <td class="py-3 pr-2">
+                                            <div class="flex items-center gap-1.5">
+                                                <input
+                                                    v-model="m.cantidad"
+                                                    type="number"
+                                                    min="1"
+                                                    step="1"
+                                                    class="w-20 rounded-md border-gray-300 text-sm shadow-sm focus:border-amber-500 focus:ring-amber-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+                                                />
+                                                <span class="text-xs text-gray-500 dark:text-gray-400">{{ m.unidad }}</span>
+                                            </div>
+                                        </td>
+                                        <td class="py-3 pr-2 text-xs text-gray-600 dark:text-gray-300">
+                                            {{ materialDe(m.id)?.ficha?.nombre || '—' }}
+                                            <span class="block text-gray-400 dark:text-gray-500">
+                                                {{ (materialDe(m.id)?.ficha_materiales || []).length }} componente(s)
+                                            </span>
+                                        </td>
+                                        <td class="py-3">
+                                            <button
+                                                type="button"
+                                                @click="materialesSelIds = materialesSelIds.filter((id) => id !== m.id)"
+                                                class="rounded-md p-1.5 text-red-500 transition hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-900/20"
+                                                title="Quitar material"
+                                            >
+                                                <TrashIcon class="h-4 w-4" />
+                                            </button>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <p v-else class="mt-3 text-sm text-amber-600 dark:text-amber-400">
+                            Selecciona al menos un material procesado para registrar la orden.
+                        </p>
+
+                        <InputError class="mt-2" :message="form.errors.materiales" />
+                        <InputError class="mt-1" :message="form.errors.materiales_cantidad" />
+                        <InputError class="mt-1" :message="form.errors.cantidad_planificada" />
+                    </div>
                 </div>
 
                 <!-- Materiales requeridos según la ficha técnica -->

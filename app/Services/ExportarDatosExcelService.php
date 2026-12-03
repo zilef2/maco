@@ -202,7 +202,7 @@ class ExportarDatosExcelService
                         'Tiempo habitual de entrega' => $tercero->tiempo_entrega,
                         'Estado' => $tercero->estado ?: 'Activo',
                         'Observaciones generales' => $tercero->observaciones_generales,
-                        'proveedor o externa o macondas' => self::DESTINOS[$tercero->tipo] ?? 'proveedor',
+                        'Clasificación' => self::DESTINOS[$tercero->tipo] ?? 'proveedor',
                     ], $numero);
                     $numero++;
                 }

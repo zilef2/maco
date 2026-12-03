@@ -160,9 +160,14 @@ class MaterialController extends Controller {
             'categoria'                 => $categorias,
             'modelo_diseno_acabado'     => $listasDesplegables['modelo_diseno_acabado'] ?? $listasDesplegables['variante_atributo_sugerido'] ?? $listasDesplegables['variante'] ?? [],
             'variante_atributo_sugerido' => $listasDesplegables['modelo_diseno_acabado'] ?? $listasDesplegables['variante_atributo_sugerido'] ?? $listasDesplegables['variante'] ?? [],
-            // Color y talla son de selección única: cada uno sale de su lista.
-            'color'                     => $listasDesplegables['color'] ?? [],
-            'talla_tamano'              => $opcionesProducto['opciones'] ?? [],
+            // Color y talla son de selección múltiple: cada uno sale de su lista de
+            // parámetros (categoría: material) más lo que ya usa un material. Sin
+            // lista propia de tallas, las letras de Producto sirven de arranque.
+            'color'                     => $this->variantasDelFormulario($listasDesplegables['color'] ?? [], 'color'),
+            'talla_tamano'              => $this->variantasDelFormulario(
+                $listasDesplegables['talla_tamano'] ?? $opcionesProducto['opciones'] ?? [],
+                'talla_tamano',
+            ),
             'proveedor_habitual'        => $proveedores,
             'materiales'                => $opcionesFicha['materiales'],
             'unidad_medida'             => $opcionesFicha['unidad_medida'],
@@ -208,6 +213,38 @@ class MaterialController extends Controller {
         }
 
         return $opciones;
+    }
+
+    /**
+     * Las variantes que ofrece el formulario: la lista parametrizada en
+     * `listas_desplegables` y, debajo, la que ya usa algún material. Los colores y
+     * las tallas que trajo el Excel no están todos en parámetros, y un material
+     * existente tiene que poder copiarse su propio par sin escribirlo a mano.
+     *
+     * Una celda puede traer varios valores («Rojo, Azul» es un material que se
+     * desprendió en dos), así que cada celda se parte antes de juntarla.
+     *
+     * @param  array<int, array<string, mixed>>  $parametrizadas
+     * @return list<array{nombre: string}>
+     */
+    private function variantasDelFormulario(array $parametrizadas, string $columna): array
+    {
+        $usados = Material::query()
+            ->whereNotNull($columna)
+            ->distinct()
+            ->pluck($columna)
+            ->flatMap(fn (?string $celda): array => Material::normalizarListaVariantes((string) $celda));
+
+        return collect($parametrizadas)
+            ->pluck('nombre')
+            ->merge($usados)
+            ->map(fn ($nombre): string => trim(strip_tags((string) $nombre)))
+            ->filter(fn (string $nombre): bool => $nombre !== '')
+            ->unique(fn (string $nombre): string => mb_strtolower($nombre))
+            ->sortBy(fn (string $nombre): string => $nombre, SORT_NATURAL | SORT_FLAG_CASE)
+            ->values()
+            ->map(fn (string $nombre): array => ['nombre' => $nombre])
+            ->all();
     }
 
     /**
@@ -545,6 +582,7 @@ class MaterialController extends Controller {
         DB::beginTransaction();
         try {
             $registradas = 0;
+            $conPrecioNuevo = [];
 
             foreach ($compras as $compra) {
                 $material = Material::whereKey($compra['material_id'])->lockForUpdate()->first();
@@ -569,15 +607,20 @@ class MaterialController extends Controller {
                     'Compra de material'
                 );
 
-                // El precio de esta compra queda como cambio de precio del
-                // material: alimenta el costo unitario y el promedio.
-                $material->prices()->create([
-                    'precio' => round((float) $compra['precio'], 2),
-                    'fecha' => now()->toDateString(),
-                ]);
+                // El precio de esta compra es de la familia: la base y todos sus
+                // hijos quedan con el mismo, porque compran el mismo artículo en
+                // otra presentación. Alimenta el costo unitario y el promedio.
+                $conPrecioNuevo = array_merge(
+                    $conPrecioNuevo,
+                    $material->registrarPrecioEnFamilia((float) $compra['precio'])
+                );
 
                 $registradas++;
             }
+
+            // El precio nuevo mueve el costo de las OPs abiertas que usan alguno
+            // de los materiales de la familia que compró.
+            $this->costosMateriales->recalcularPorMateriales(array_values(array_unique($conPrecioNuevo)));
 
             // La compra puede completar el kit de las OP que esperan materiales:
             // salen de la cola en orden de llegada, reservando el stock entre ellas.
@@ -658,6 +701,7 @@ class MaterialController extends Controller {
         try {
             $hoy = now()->toDateString();
             $actualizados = 0;
+            $conPrecioNuevo = [];
 
             foreach ($filas as $fila) {
                 $material = Material::whereKey((int) $fila['material_id'])->first();
@@ -667,14 +711,21 @@ class MaterialController extends Controller {
 
                 $precio = round((float) $fila['precio'], 2);
 
-                // Un precio igual al vigente no es un cambio: no llena el histórico.
-                if (abs($precio - $material->costoUnitarioActual()) < 0.005) {
+                // Un precio igual al vigente de la familia no es un cambio: no llena el histórico.
+                $vigente = $material->ultimoPrecioDeFamilia();
+                if ($vigente !== null && abs($precio - (float) $vigente->precio) < 0.005) {
                     continue;
                 }
 
-                $material->prices()->create(['precio' => $precio, 'fecha' => $hoy]);
+                // El precio escrito en la orden rige para toda la familia.
+                $conPrecioNuevo = array_merge(
+                    $conPrecioNuevo,
+                    $material->registrarPrecioEnFamilia($precio, $hoy)
+                );
                 $actualizados++;
             }
+
+            $this->costosMateriales->recalcularPorMateriales(array_values(array_unique($conPrecioNuevo)));
 
             DB::commit();
             $this->invalidarCache();
@@ -742,36 +793,31 @@ class MaterialController extends Controller {
         } elseif ($rol === 'hijo') {
             $base = $this->baseElegida((int) $request->input('material_base_id'));
 
-            // La ficha vive en la base y el inventario en los hijos: un hijo no
-            // puede declararse procesado ni llevar líneas de ficha propias.
-            if ((int) $request->input('material_procesado') === 1 || !empty($request->input('materiales'))) {
-                throw ValidationException::withMessages([
-                    'material_procesado' => 'La ficha técnica se anota en la base ' . $base->codigo_material . ', no en sus hijos.',
-                ]);
+            // Un hijo sí puede fabricarse (es el artículo concreto de una talla),
+            // pero su receta no es suya: la receta de la familia vive en la base.
+            $this->rechazarFichaEnHijo($base, $request);
+            $procesado = $request->boolean('material_procesado');
+            $datos['material_procesado'] = $procesado ? 1 : 0;
+
+            if ($procesado) {
+                $this->asegurarBaseProcesada($base);
             }
 
             $materiales = $this->crearHijosDeBase($base, $datos, $request);
         } else {
-            $this->rechazarVariantesMultiples($datos);
-            $huerfano = Material::create($datos);
-            $huerfano->sincronizarVariantes(
-                Material::normalizarListaVariantes($datos['color'] ?? ''),
-                Material::normalizarListaVariantes($datos['talla_tamano'] ?? ''),
-            );
-            $materiales[] = $huerfano;
+            $materiales = $this->crearHuerfanos($datos, $request);
         }
 
         foreach ($materiales as $material) {
             $this->registrarMovimientoCreacion($material);
 
-            // El genérico no recibe precio del formulario: su precio lo aporta el
-            // promedio de sus similares.
-            if (!$esBase) {
-                $material->prices()->create([
-                    'precio' => $request->input('last_purchase_price'),
-                    'fecha' => $request->input('last_purchase_date'),
-                ]);
-            }
+            // El precio del formulario es de la familia: se anota en la base y en
+            // todos los hijos. Una base creada sola llega sin precio, así que aquí
+            // no se escribe ninguna fila.
+            $material->registrarPrecioEnFamilia(
+                (float) $request->input('last_purchase_price'),
+                $request->input('last_purchase_date'),
+            );
         }
 
         $Material = $materiales[0];
@@ -779,11 +825,19 @@ class MaterialController extends Controller {
         if (!$esBase && $rol !== 'hijo' && $Material->material_procesado) {
             $lineas = $this->lineasFichaDesdeRequest($request);
             if (!empty($lineas)) {
-                $this->fichaTecnicaService->guardar([
-                    'nombre' => $this->nombreFichaMaterial($Material),
-                    'materiales_procesados' => [(int) $Material->id],
+                $objetivos = array_map(fn (Material $material): int => (int) $material->id, $materiales);
+                $datosFicha = [
+                    // La tanda de huérfanos del mismo formulario es el mismo artículo
+                    // en otra presentación: una sola receta cubre a todos.
+                    'materiales_procesados' => $objetivos,
                     'materiales' => $lineas,
-                ]);
+                ];
+
+                if (count($objetivos) === 1) {
+                    $datosFicha['nombre'] = $this->nombreFichaMaterial($Material);
+                }
+
+                $this->fichaTecnicaService->guardar($datosFicha);
             }
         }
 
@@ -791,11 +845,21 @@ class MaterialController extends Controller {
         $this->invalidarCache();
         Myhelp::EscribirEnLog($this, 'STORE:Materials EXITOSO', 'Material id:' . $Material->id . ' | ' . $Material->nombre_mostrar, false);
 
-        return back()->with('success', __('app.label.created_successfully', [
-            'name' => count($materiales) > 1
-                ? count($materiales) . ' materiales hijos de ' . $base->codigo_material
-                : $Material->nombre_mostrar,
-        ]));
+        if (count($materiales) === 1) {
+            return back()->with('success', __('app.label.created_successfully', ['name' => $Material->nombre_mostrar]));
+        }
+
+        $mensaje = 'Se crearon ' . count($materiales) . ' materiales '
+            . ($base ? 'hijos de ' . $base->codigo_material : 'de ' . $Material->nombre_base)
+            . ': ' . implode(', ', array_map(fn (Material $material): string => (string) $material->codigo_material, $materiales))
+            . '.';
+
+        if (!$base) {
+            $mensaje .= ' La existencia quedó en ' . $Material->codigo_material
+                . ' y los demás arrancan sin stock; el precio se anotó en todos.';
+        }
+
+        return back()->with('success', $mensaje);
         } catch (\Throwable $e) {
             DB::rollBack();
             throw $e;
@@ -831,30 +895,26 @@ class MaterialController extends Controller {
     }
 
     /**
-     * Un material por cada valor escrito en «Talla / tamaño» o en «Color»: S y M
-     * son TEL-ALG-001-01 y TEL-ALG-001-02, no un material con dos tallas. Todos
-     * cuelgan de la base y heredan su par de códigos, su categoría y su unidad; lo
-     * único que cambia entre ellos es el valor que los identifica.
+     * Un material por cada presentación: las tallas y los colores del formulario se
+     * cruzan, así que «41, 42» con «Negro» son los hijos -01 y -02 con su talla y
+     * su color. Todos cuelgan de la base y heredan su par de códigos, su categoría
+     * y su unidad; lo único que cambia entre ellos es el par que los identifica.
      *
      * @param  array<string, mixed>  $datos
      * @return list<Material>
      */
     private function crearHijosDeBase(Material $base, array $datos, Request $request): array {
-        $valores = $this->valoresDeVariantes($request->input('talla_tamano'), $request->input('color'));
+        $presentaciones = $this->combinacionesDeVariantes($request->input('talla_tamano'), $request->input('color'));
 
-        $this->rechazarVariantesRepetidas($valores, $base);
-
-        if (empty($valores)) {
-            $valores = [['tipo' => null, 'nombre' => null]];
-        }
+        $this->rechazarVariantesRepetidas($presentaciones, $base);
 
         $materiales = [];
 
-        foreach ($valores as $valor) {
-            $hijo = Material::create($this->datosDelHijo($datos, $base, $valor, Material::siguienteCodigoHijo($base)));
+        foreach ($presentaciones as $presentacion) {
+            $hijo = Material::create($this->datosDelHijo($datos, $base, $presentacion, Material::siguienteCodigoHijo($base)));
             $hijo->sincronizarVariantes(
-                $valor['tipo'] === 'color' ? [$valor['nombre']] : [],
-                $valor['tipo'] === 'variante' ? [$valor['nombre']] : [],
+                $presentacion['color'] === null ? [] : [$presentacion['color']],
+                $presentacion['talla_tamano'] === null ? [] : [$presentacion['talla_tamano']],
             );
 
             $materiales[] = $hijo;
@@ -864,25 +924,84 @@ class MaterialController extends Controller {
     }
 
     /**
-     * Los datos con los que nace un hijo: los del formulario, el par y la unidad
-     * de su base y el valor que lo distingue. Empieza sin existencia: el stock se
-     * le registra a él, no a la base.
+     * Un huérfano por cada presentación del formulario: «Rojo, Azul» sin tallas son
+     * dos materiales, cada uno con su color y su código nuevo del par. No hay base
+     * que los agrupe ni familia cuyo par esté gastado, así que ningún valor choca
+     * con otro material. La existencia escrita en el formulario es la del primero;
+     * los demás arrancan sin stock porque el inventario se registra por material.
      *
      * @param  array<string, mixed>  $datos
-     * @param  array{tipo: string|null, nombre: string|null}  $valor
+     * @return list<Material>
+     */
+    private function crearHuerfanos(array $datos, Request $request): array {
+        $presentaciones = $this->combinacionesDeVariantes($request->input('talla_tamano'), $request->input('color'));
+        $materiales = [];
+
+        foreach ($presentaciones as $presentacion) {
+            $datosDelMaterial = $datos;
+            // El nombre va con el color de cada material, no con la lista escrita
+            // en el formulario: el modelo lo forma cuando la celda llega vacía.
+            unset($datosDelMaterial['nombre_material']);
+            $datosDelMaterial = array_merge($datosDelMaterial, [
+                'generico' => false,
+                'color' => $presentacion['color'],
+                'talla_tamano' => $presentacion['talla_tamano'],
+                'maneja_color' => $presentacion['color'] !== null,
+                'maneja_talla' => $presentacion['talla_tamano'] !== null,
+            ]);
+
+            if ($materiales !== []) {
+                $datosDelMaterial['existencia_actual'] = 0;
+                $datosDelMaterial['gasto_diario'] = null;
+            }
+
+            // Sin código escrito, el modelo da el siguiente número libre del par.
+            $huerfano = Material::create($datosDelMaterial);
+            $huerfano->sincronizarVariantes(
+                $presentacion['color'] === null ? [] : [$presentacion['color']],
+                $presentacion['talla_tamano'] === null ? [] : [$presentacion['talla_tamano']],
+            );
+
+            $materiales[] = $huerfano;
+        }
+
+        return $materiales;
+    }
+
+    /**
+     * Los datos con los que nace un hijo: los del formulario, el par y la unidad de
+     * su base y el color y la talla que lo distinguen. Empieza sin existencia: el
+     * stock se le registra a él, no a la base. La marca de procesado llega del
+     * formulario: cada talla es un artículo que se puede fabricar.
+     *
+     * El nombre se arma con el color de este hijo, no con la lista del formulario:
+     * «Rojo, Azul» crea «Badana ele Rojo» y «Badana ele Azul», nunca «Badana ele
+     * Rojo, Azul». El nombre base es el que escribió el formulario y, si lo dejó
+     * vacío, el de la base.
+     *
+     * @param  array<string, mixed>  $datos
+     * @param  array{color: string|null, talla_tamano: string|null}  $presentacion
      * @return array<string, mixed>
      */
-    private function datosDelHijo(array $datos, Material $base, array $valor, string $codigo): array {
+    private function datosDelHijo(array $datos, Material $base, array $presentacion, string $codigo): array
+    {
+        $nombreBase = trim(strip_tags((string) ($datos['nombre_base'] ?? ''))) ?: (string) $base->nombre_base;
+
         return array_merge($datos, $this->datosDesdeBase($base), [
             'codigo_material' => $codigo,
+            'nombre_base' => $nombreBase,
+            'nombre_material' => Material::formarNombreMaterial(
+                $nombreBase,
+                $presentacion['color'],
+                $presentacion['talla_tamano'],
+            ),
             'generico' => false,
-            'material_procesado' => 0,
             'existencia_actual' => 0,
             'gasto_diario' => null,
-            'color' => $valor['tipo'] === 'color' ? $valor['nombre'] : null,
-            'talla_tamano' => $valor['tipo'] === 'variante' ? $valor['nombre'] : null,
-            'maneja_color' => $valor['tipo'] === 'color',
-            'maneja_talla' => $valor['tipo'] === 'variante',
+            'color' => $presentacion['color'],
+            'talla_tamano' => $presentacion['talla_tamano'],
+            'maneja_color' => $presentacion['color'] !== null,
+            'maneja_talla' => $presentacion['talla_tamano'] !== null,
             'modelo_diseno_acabado' => $base->modelo_diseno_acabado,
         ]);
     }
@@ -904,28 +1023,70 @@ class MaterialController extends Controller {
     }
 
     /**
-     * Cada talla es un material y cada color es otro: las dos listas van separadas
-     * porque un hijo se distingue por un solo atributo.
+     * Las presentaciones que resultan de dos listas: cada talla con cada color,
+     * porque un material se distingue por su par y no por un solo atributo. «41,
+     * 42» con «Negro» son dos hijos (41-Negro y 42-Negro); sin tallas o sin
+     * colores el valor que falta queda vacío.
      *
-     * @return list<array{tipo: string, nombre: string}>
+     * @return list<array{color: string|null, talla_tamano: string|null}>
      */
-    private function valoresDeVariantes(mixed $tallas, mixed $colores): array {
-        $valores = array_map(
-            fn (string $nombre): array => ['tipo' => 'variante', 'nombre' => $nombre],
-            Material::normalizarListaVariantes($tallas)
-        );
+    private function combinacionesDeVariantes(mixed $tallas, mixed $colores): array {
+        $tallasLimpias = $this->listaDeVariantes($tallas) ?: [null];
+        $coloresLimpios = $this->listaDeVariantes($colores) ?: [null];
+        $presentaciones = [];
 
-        return array_merge($valores, array_map(
-            fn (string $nombre): array => ['tipo' => 'color', 'nombre' => $nombre],
-            Material::normalizarListaVariantes($colores)
-        ));
+        foreach ($coloresLimpios as $color) {
+            foreach ($tallasLimpias as $talla) {
+                $presentaciones[] = ['color' => $color, 'talla_tamano' => $talla];
+            }
+        }
+
+        return $presentaciones;
     }
 
     /**
-     * Un huérfano es una sola presentación: su talla y su color no admiten lista,
-     * porque no hay base que agrupe a sus hermanos. En un hijo tampoco se escribe
-     * más de un valor: para sumar otra presentación existe «Agregar variantes»,
-     * que crea un material por valor.
+     * Lo que crea «Agregar variantes» desde la ficha de un material: cada talla
+     * nueva sale con el color del material abierto y cada color nuevo con su
+     * talla, así los hermanos nacen con la misma forma que su hermano.
+     *
+     * @return list<array{color: string|null, talla_tamano: string|null}>
+     */
+    private function presentacionesNuevas(Material $Material, mixed $tallas, mixed $colores): array {
+        $coloresDelMaterial = $this->listaDeVariantes($Material->color);
+        $tallasDelMaterial = $this->listaDeVariantes($Material->talla_tamano);
+        $colorActual = $coloresDelMaterial[0] ?? null;
+        $tallaActual = $tallasDelMaterial[0] ?? null;
+        $presentaciones = [];
+
+        foreach ($this->listaDeVariantes($tallas) as $talla) {
+            $presentaciones[] = ['color' => $colorActual, 'talla_tamano' => $talla];
+        }
+
+        foreach ($this->listaDeVariantes($colores) as $color) {
+            $presentaciones[] = ['color' => $color, 'talla_tamano' => $tallaActual];
+        }
+
+        return $presentaciones;
+    }
+
+    /**
+     * Una celda de variante puede venir como texto («S, M») o como arreglo; lo que
+     * no sea una de las dos formas no trae valores.
+     *
+     * @return list<string>
+     */
+    private function listaDeVariantes(mixed $valores): array {
+        return is_array($valores) || is_string($valores)
+            ? Material::normalizarListaVariantes($valores)
+            : [];
+    }
+
+    /**
+     * Al editar, la ficha describe a un solo material: su talla y su color no
+     * admiten lista, porque el par identifica al registro que se está guardando.
+     * Para sumar otra presentación existe «Agregar variantes», que crea un material
+     * por valor. El alta de huérfanos no pasa por acá: ahí cada valor es su propio
+     * material (crearHuerfanos).
      *
      * @param  array<string, mixed>  $datos
      */
@@ -943,9 +1104,40 @@ class MaterialController extends Controller {
     }
 
     /**
-     * Las variantes que ya tiene la familia, apuntadas al material que las lleva:
-     * «variante|33» => TEL-ALG-001-02. Así el index no termina con dos hijos de la
-     * misma base en la misma talla.
+     * La receta de una familia vive en su base: el hijo se marca procesado para que
+     * la orden lo produzca y le suba la existencia, pero las líneas de consumo se
+     * anotan en el padre. Sin líneas el formulario de un hijo no tiene nada que
+     * rechazar, que es lo normal: el editor de ficha solo aparece en la base.
+     */
+    private function rechazarFichaEnHijo(Material $base, Request $request): void {
+        if (empty($this->lineasFichaDesdeRequest($request))) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'material_procesado' => 'La receta de un hijo se anota en su base ' . $base->codigo_material
+                . '. Marque «Material procesado» aquí y edite la ficha en la base.',
+        ]);
+    }
+
+    /**
+     * La receta de una familia vive en su base y una ficha solo se puede anotar en
+     * un material marcado como procesado: si se produce a un hijo, su base también
+     * lo es. Sin esto la familia quedaría sin dónde escribir su consumo.
+     */
+    private function asegurarBaseProcesada(Material $base): void {
+        if ((int) $base->material_procesado === 1) {
+            return;
+        }
+
+        $base->update(['material_procesado' => 1]);
+    }
+
+    /**
+     * Las presentaciones que ya tiene la familia, apuntadas al material que las
+     * lleva: «negro|41» => COM-COR-002-41. Lo único que no se repite dentro de una
+     * base es el par completo: Negro puede vestir la talla 41 y la 42, y la 41
+     * puede venir en Negro y en Blanco, pero no puede haber dos 41-Negro.
      *
      * @return array<string, string>
      */
@@ -957,9 +1149,13 @@ class MaterialController extends Controller {
             ->when($exceptoId !== null, fn ($query) => $query->whereKeyNot($exceptoId))
             ->get(['codigo_material', 'color', 'talla_tamano'])
             ->reduce(function (array $tomadas, Material $hijo): array {
-                foreach (['talla_tamano' => 'variante', 'color' => 'color'] as $columna => $tipo) {
-                    foreach (Material::normalizarListaVariantes($hijo->$columna) as $nombre) {
-                        $tomadas[$tipo . '|' . mb_strtolower($nombre)] ??= $hijo->codigo_material;
+                // Un registro antiguo puede traer una lista en la celda: cada
+                // combinación de esa lista es una presentación que ya está gastada.
+                foreach ($this->combinacionesDeVariantes($hijo->talla_tamano, $hijo->color) as $presentacion) {
+                    $clave = $this->claveDePresentacion($presentacion);
+
+                    if ($clave !== null) {
+                        $tomadas[$clave] ??= $hijo->codigo_material;
                     }
                 }
 
@@ -968,36 +1164,57 @@ class MaterialController extends Controller {
     }
 
     /**
-     * Ninguna variante de la lista puede coincidir con la que ya tiene otro material
-     * de la familia: el index terminaría con dos hijos de la misma base en la misma
-     * talla. Los valores repetidos dentro de la celda los junta el modelo antes de
-     * llegar acá.
+     * «negro|41» para comparar sin distinguir mayúsculas. Sin color ni talla no hay
+     * presentación que comparar, así que la fila no bloquea nada.
      *
-     * @param  list<array{tipo: string|null, nombre: string|null}>  $valores
+     * @param  array{color: string|null, talla_tamano: string|null}  $presentacion
      */
-    private function rechazarVariantesRepetidas(array $valores, ?Material $base, ?int $exceptoId = null): void {
+    private function claveDePresentacion(array $presentacion): ?string {
+        $color = mb_strtolower(trim((string) ($presentacion['color'] ?? '')));
+        $talla = mb_strtolower(trim((string) ($presentacion['talla_tamano'] ?? '')));
+
+        return ($color === '' && $talla === '') ? null : $color . '|' . $talla;
+    }
+
+    /**
+     * @param  array{color: string|null, talla_tamano: string|null}  $presentacion
+     */
+    private function nombreDePresentacion(array $presentacion): string {
+        $color = trim((string) ($presentacion['color'] ?? ''));
+        $talla = trim((string) ($presentacion['talla_tamano'] ?? ''));
+
+        if ($color !== '' && $talla !== '') {
+            return 'El color ' . $color . ' en la talla ' . $talla;
+        }
+
+        return $color !== '' ? 'El color ' . $color : 'La talla ' . $talla;
+    }
+
+    /**
+     * Ninguna presentación nueva puede coincidir con la de otro material de la
+     * familia: el index terminaría con dos hijos de la misma base y del mismo par.
+     * Los valores repetidos dentro de una celda los junta el modelo antes de llegar
+     * acá.
+     *
+     * @param  list<array{color: string|null, talla_tamano: string|null}>  $presentaciones
+     */
+    private function rechazarVariantesRepetidas(array $presentaciones, ?Material $base, ?int $exceptoId = null): void {
         if ($base === null) {
             return;
         }
 
-        $etiquetas = ['variante' => 'La talla', 'color' => 'El color'];
-        $campos = ['variante' => 'talla_tamano', 'color' => 'color'];
         $tomadas = $this->variantasTomadasDeLaBase($base, $exceptoId);
 
-        foreach ($valores as $valor) {
-            $tipo = $valor['tipo'] ?? null;
-            $nombre = $valor['nombre'] ?? null;
-
-            if (!isset($etiquetas[$tipo]) || $nombre === null || $nombre === '') {
-                continue;
-            }
-
-            $dueno = $tomadas[$tipo . '|' . mb_strtolower($nombre)] ?? null;
+        foreach ($presentaciones as $presentacion) {
+            $clave = $this->claveDePresentacion($presentacion);
+            $dueno = $clave === null ? null : ($tomadas[$clave] ?? null);
 
             if ($dueno !== null) {
+                $campo = trim((string) ($presentacion['talla_tamano'] ?? '')) !== '' ? 'talla_tamano' : 'color';
+
                 throw ValidationException::withMessages([
-                    $campos[$tipo] => $etiquetas[$tipo] . ' ' . $nombre . ' ya la tiene el material ' . $dueno
-                        . '. Una variante de la familia va en un solo material.',
+                    $campo => $this->nombreDePresentacion($presentacion) . ' ya lo tiene el material ' . $dueno
+                        . '. Un par de color y talla va en un solo material de la familia.',
                 ]);
             }
         }
@@ -1005,7 +1222,8 @@ class MaterialController extends Controller {
 
     /**
      * Hermanos nuevos creados desde «Editar material»: un material por cada valor
-     * agregado, con los datos del material abierto y su propio color o talla.
+     * agregado, con los datos del material abierto y su par de color y talla — una
+     * talla nueva sale con el color del material, un color nuevo con su talla.
      * Cuelgan de la misma base; si no tiene base, salen como otros huérfanos del
      * mismo par. Cada uno arranca sin existencia y con el precio vigente del
      * material editado, porque es el mismo artículo en otra presentación.
@@ -1013,45 +1231,56 @@ class MaterialController extends Controller {
      * @return list<Material>
      */
     private function crearHermanos(Material $Material, ?Material $base, Request $request): array {
-        $valores = $this->valoresDeVariantes($request->input('nuevas_tallas'), $request->input('nuevos_colores'));
+        $presentaciones = $this->presentacionesNuevas(
+            $Material,
+            $request->input('nuevas_tallas'),
+            $request->input('nuevos_colores'),
+        );
 
-        // El material abierto ya gasta su variante, así que tampoco puede repetirla
-        // en la lista de nuevas.
-        $this->rechazarVariantesRepetidas($valores, $base ?? $Material->base());
+        // El material abierto ya gasta su par, así que ninguno de los valores nuevos
+        // puede repetir el de un hermano.
+        $this->rechazarVariantesRepetidas($presentaciones, $base ?? $Material->base());
 
-        if (empty($valores)) {
+        if (empty($presentaciones)) {
             return [];
         }
 
-        $ultimoPrecio = $Material->lastPrice()->first();
+        $ultimoPrecio = $Material->ultimoPrecioDeFamilia();
         $hermanos = [];
 
-        foreach ($valores as $valor) {
+        foreach ($presentaciones as $presentacion) {
             $datos = array_merge($Material->only($Material->getFillable()), [
                 'codigo_material' => $base ? Material::siguienteCodigoHijo($base) : '',
                 'generico' => false,
-                'material_procesado' => 0,
+                // El nombre del hermano es su propio color, no el del material
+                // abierto: se deja vacío para que lo arme el modelo.
+                'nombre_material' => null,
+                // El hermano es el mismo artículo en otra presentación: si este se
+                // fabrica, la talla nueva también se fabrica.
+                'material_procesado' => $Material->material_procesado ? 1 : 0,
                 'existencia_actual' => 0,
                 'gasto_diario' => null,
-                'color' => $valor['tipo'] === 'color' ? $valor['nombre'] : null,
-                'talla_tamano' => $valor['tipo'] === 'variante' ? $valor['nombre'] : null,
-                'maneja_color' => $valor['tipo'] === 'color',
-                'maneja_talla' => $valor['tipo'] === 'variante',
+                'color' => $presentacion['color'],
+                'talla_tamano' => $presentacion['talla_tamano'],
+                'maneja_color' => $presentacion['color'] !== null,
+                'maneja_talla' => $presentacion['talla_tamano'] !== null,
                 'maneja_otra_variante' => false,
             ]);
 
             $hermano = Material::create($datos);
             $hermano->sincronizarVariantes(
-                $valor['tipo'] === 'color' ? [$valor['nombre']] : [],
-                $valor['tipo'] === 'variante' ? [$valor['nombre']] : [],
+                $presentacion['color'] === null ? [] : [$presentacion['color']],
+                $presentacion['talla_tamano'] === null ? [] : [$presentacion['talla_tamano']],
             );
             $this->registrarMovimientoCreacion($hermano);
 
             if ($ultimoPrecio) {
-                $hermano->prices()->create([
-                    'precio' => $ultimoPrecio->precio,
-                    'fecha' => $ultimoPrecio->fecha,
-                ]);
+                // El hermano nuevo arranca con el precio que ya paga su familia,
+                // y lo anota para todo el grupo: la base y los demás hijos.
+                $hermano->registrarPrecioEnFamilia(
+                    (float) $ultimoPrecio->precio,
+                    substr((string) $ultimoPrecio->fecha, 0, 10),
+                );
             }
 
             $hermanos[] = $hermano;
@@ -1263,10 +1492,23 @@ class MaterialController extends Controller {
             $base = $this->baseElegida((int) $request->input('material_base_id'));
             $datos = array_merge($datos, $this->datosDesdeBase($base), [
                 'generico' => false,
-                // La ficha vive en la base: el hijo no se declara procesado, aunque
-                // un registro antiguo lo tenga marcado.
-                'material_procesado' => 0,
+                // El nombre base de la fila es el que formó su nombre: si se heredara
+                // siempre el de la base, guardar un hijo le cambiaría el nombre propio.
+                'nombre_base' => trim(strip_tags((string) ($datos['nombre_base'] ?? '')))
+                    ?: (string) $base->nombre_base,
             ]);
+
+            // El hijo puede fabricarse, pero su receta es la de su base: las líneas
+            // de ficha que lleguen aquí irían contra el concreto en vez de su padre.
+            $this->rechazarFichaEnHijo($base, $request);
+
+            if ($request->has('material_procesado')) {
+                $datos['material_procesado'] = $request->boolean('material_procesado') ? 1 : 0;
+
+                if ($datos['material_procesado'] === 1) {
+                    $this->asegurarBaseProcesada($base);
+                }
+            }
 
             // El vínculo con la base es el prefijo del código: si cambia la base,
             // cambia el código. Las referencias del sistema van por id, así que la
@@ -1284,13 +1526,13 @@ class MaterialController extends Controller {
             }
         }
 
-        // Ni hijo ni huérfano admiten listas en la ficha, y el valor que se escribe
-        // no puede ser el de un hermano de la misma base: la talla y el color tienen
-        // que quedar únicos en el listado.
+        // Ni hijo ni huérfano admiten listas en la ficha, y el par de color y talla no
+        // puede ser el de un hermano de la misma base: la combinación tiene que quedar
+        // única en el listado.
         if (!$esBase) {
             $this->rechazarVariantesMultiples($datos);
             $this->rechazarVariantesRepetidas(
-                $this->valoresDeVariantes($datos['talla_tamano'] ?? null, $datos['color'] ?? null),
+                $this->combinacionesDeVariantes($datos['talla_tamano'] ?? null, $datos['color'] ?? null),
                 $base,
                 (int) $Material->id,
             );

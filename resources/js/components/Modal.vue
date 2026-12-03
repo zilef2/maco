@@ -62,7 +62,8 @@ const maxWidthClass = computed(() => {
         xl6: 'sm:max-w-4xl 2xl:max-w-[1200px]',
         xl7: 'sm:max-w-4xl 2xl:max-w-[1500px]',
         xl8: 'sm:max-w-[1200px] 2xl:max-w-[1600px]',
-        xl9: 'sm:max-w-[1500px] 2xl:max-w-[2100px]',
+        xl9: 'sm:max-w-[1600px] 2xl:max-w-[2100px]',
+        xl9: 'sm:max-w-[2100px] 2xl:max-w-[2500px]',
     }[props.maxWidth];
 });
 </script>

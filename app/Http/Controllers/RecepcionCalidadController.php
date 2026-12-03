@@ -247,7 +247,10 @@ class RecepcionCalidadController extends Controller {
      * usa el costo teórico de su ficha técnica.
      */
     private function costoUnitarioDesdeFicha(?object $entidad): float {
-        $ficha = $entidad?->fichaTecnica?->first();
+        // La ficha de un hijo procesado es la de su base.
+        $ficha = $entidad instanceof Material
+            ? $entidad->fichaAplicable()
+            : $entidad?->fichaTecnica?->first();
         if (!$ficha) {
             return 0.0;
         }

@@ -99,11 +99,20 @@ class OrdenProduccionController extends Controller {
                 ->all();
             $proyeccion = $this->compromisos->proyeccionPorMaterial($materialesKit);
 
+            // La receta de un hijo vive en su base: se resuelve en lote para que el
+            // detalle del kit de la lista no pregunte la ficha orden por orden.
+            $fichasDeObjetivo = Material::fichasAplicables(
+                Material::query()
+                    ->whereIn('id', DB::table('orden_produccion_material')->distinct()->pluck('material_id'))
+                    ->with('fichaTecnica.materiales')
+                    ->get(['id', 'codigo_material', 'generico'])
+            );
+
             return OrdenProduccion::query()
                 ->with(['productoReferencia.fichaTecnica.materiales', 'taller', 'empresaExterna', 'estadoOp', 'responsable', 'distribucionesPorTallas.producto', 'distribucionesPorTallas.material', 'productos.fichaTecnica.materiales', 'productos.procesos', 'materiales.fichaTecnica.materiales', 'recepcionesCalidad.materialReferencia', 'compromisosReparacion.materialReferencia', 'kitProcesos.material', 'cierres', 'costosMateriales.material', 'costosCambios.material', 'costosCambios.usuario', 'concretosMateriales'])
                 ->orderByDesc('updated_at')
                 ->get()
-                ->map(function ($op) use ($posiciones, $proyeccion) {
+                ->map(function ($op) use ($posiciones, $proyeccion, $fichasDeObjetivo) {
                     $producto = $op->productoReferencia;
                     $nombreProducto = fn ($p) => $p
                         ? ($p->Titulo_Shopify ?: ($p->Codigo_interno ?: 'Producto #' . $p->id))
@@ -159,17 +168,11 @@ class OrdenProduccionController extends Controller {
 
                     $productosPorMaterial = [];
 
-                    // Material concreto (color o talla) que la OP eligió por cada
-                    // línea genérica de la ficha: el kit se arma con él, así que
-                    // el detalle debe atribuirse al mismo material.
+                    // Material que la OP va a gastar por cada línea de la ficha:
+                    // el hijo de cada talla pedida. El kit se arma con ellos, así
+                    // que el detalle debe atribuirse a los mismos materiales.
                     $concretos = $this->concretos->mapaDeOrden($op);
-                    $eleccionesPlanas = [];
-                    foreach ($concretos as $porObjetivo) {
-                        foreach ($porObjetivo as $objetivoId => $porGenerico) {
-                            $eleccionesPlanas[(int) $objetivoId] = $porGenerico;
-                        }
-                    }
-                    $op->materiales_concretos = $eleccionesPlanas;
+                    $unidadesOp = $this->concretos->unidadesPorTalla($op);
 
                     foreach ($op->productos as $productoKit) {
                         $ficha = $productoKit->fichaTecnica->first();
@@ -178,40 +181,42 @@ class OrdenProduccionController extends Controller {
                         }
 
                         $nombreKit = $nombreProducto($productoKit) ?: ('Producto #' . $productoKit->id);
+                        $porTalla = $unidadesOp[OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO][(int) $productoKit->id]
+                            ?? ['' => 1.0];
+
                         foreach ($ficha->materiales as $filaMaterial) {
-                            $materialId = $this->concretos->resolver(
+                            foreach (array_keys($this->concretos->repartir(
                                 $concretos,
                                 OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
                                 (int) $productoKit->id,
-                                (int) $filaMaterial->material_componente_id
-                            );
-                            if (!$materialId) {
-                                continue;
+                                (int) $filaMaterial->material_componente_id,
+                                $porTalla
+                            )) as $materialId) {
+                                $productosPorMaterial[$materialId][$productoKit->id] = $nombreKit;
                             }
-
-                            $productosPorMaterial[$materialId][$productoKit->id] = $nombreKit;
                         }
                     }
 
                     foreach ($op->materiales as $materialKit) {
-                        $ficha = $materialKit->fichaTecnica->first();
+                        $ficha = $fichasDeObjetivo[(int) $materialKit->id] ?? null;
                         if (!$ficha) {
                             continue;
                         }
 
                         $nombreKit = $nombreMaterial($materialKit) ?: ('Material #' . $materialKit->id);
+                        $porTalla = $unidadesOp[OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL][(int) $materialKit->id]
+                            ?? ['' => 1.0];
+
                         foreach ($ficha->materiales as $filaMaterial) {
-                            $materialId = $this->concretos->resolver(
+                            foreach (array_keys($this->concretos->repartir(
                                 $concretos,
                                 OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
                                 (int) $materialKit->id,
-                                (int) $filaMaterial->material_componente_id
-                            );
-                            if (!$materialId) {
-                                continue;
+                                (int) $filaMaterial->material_componente_id,
+                                $porTalla
+                            )) as $materialId) {
+                                $productosPorMaterial[$materialId][$materialKit->id] = $nombreKit;
                             }
-
-                            $productosPorMaterial[$materialId][$materialKit->id] = $nombreKit;
                         }
                     }
 
@@ -512,8 +517,8 @@ class OrdenProduccionController extends Controller {
                         'precio_unitario'   => (float) ($preciosPorMaterial[$fila->material_componente_id] ?? 0),
                         'metodo_costos'     => $metodoCostos,
                         'existencia_actual' => (float) ($fila->material?->existencia_actual ?? 0),
-                        // La línea genérica obliga a elegir, en la OP, un material
-                        // concreto de su familia (el color o la talla reales).
+                        // La línea genérica no se gasta tal cual: la OP consume el
+                        // hijo de cada talla pedida en su distribución.
                         'generico'          => (bool) ($fila->material?->generico ?? false),
                         'familia'           => MaterialConcretoOpService::familiaDe($fila->material),
                     ])->values()->all() ?? [],
@@ -523,41 +528,49 @@ class OrdenProduccionController extends Controller {
         $materialesProcesados = Material::with(['fichaTecnica.materiales.material', 'lastPrice'])
             ->where('material_procesado', true)
             ->orderBy('nombre_base')
-            ->get(['id', 'codigo_material', 'nombre_base', 'unidad_inventario'])
-            ->map(function ($material) use ($preciosPorMaterial, $metodoCostos) {
-                $nombre = trim(($material->codigo_material ? $material->codigo_material . ' — ' : '') . $material->nombre_base)
-                    ?: ('Material #' . $material->id);
-                $ficha = $material->fichaTecnica->first();
+            ->get(['id', 'codigo_material', 'nombre_base', 'unidad_inventario', 'generico', 'talla_tamano']);
 
-                return [
-                    'id'    => $material->id,
-                    'value' => $material->id,
-                    'name'  => $nombre,
-                    'label' => $nombre,
-                    'title' => $nombre,
-                    'unidad_inventario' => $material->unidad_inventario,
-                    'es_material' => true,
-                    'ficha' => $ficha ? ['nombre' => $ficha->nombre] : null,
-                    'ficha_materiales' => $ficha?->materiales->map(fn ($fila) => [
-                        'material_id'       => $fila->material_componente_id,
-                        'nombre'            => trim(($fila->material?->codigo_material ? $fila->material->codigo_material . ' — ' : '') . $fila->material?->nombre_base),
-                        'consumo_estandar'  => (float) $fila->consumo_estandar,
-                        'unidad_medida'     => $fila->unidad_medida,
-                        'costo_asociado_teorico' => (float) $fila->costo_asociado_teorico,
-                        'precio_unitario'   => (float) ($preciosPorMaterial[$fila->material_componente_id] ?? 0),
-                        'metodo_costos'     => $metodoCostos,
-                        'existencia_actual' => (float) ($fila->material?->existencia_actual ?? 0),
-                        // También en la receta del material procesado: la OP elige
-                        // el material concreto de la familia del genérico.
-                        'generico'          => (bool) ($fila->material?->generico ?? false),
-                        'familia'           => MaterialConcretoOpService::familiaDe($fila->material),
-                    ])->values()->all() ?? [],
-                ];
-            })->values()->all();
+        // La receta de un hijo es la de su base: la OP la muestra heredada, porque
+        // es lo que va a gastar al producir esa talla.
+        $fichasProcesados = Material::fichasAplicables($materialesProcesados);
 
-        // Familias (el código del genérico) de los componentes de las fichas: en
-        // la OP se elige, por cada familia, el material concreto que realmente se
-        // consume (COM-CAP-055-34 con su variante, color o talla).
+        $materialesProcesados = $materialesProcesados->map(function ($material) use ($preciosPorMaterial, $metodoCostos, $fichasProcesados) {
+            $nombre = trim(($material->codigo_material ? $material->codigo_material . ' — ' : '') . $material->nombre_base)
+                ?: ('Material #' . $material->id);
+            $ficha = $fichasProcesados[(int) $material->id] ?? null;
+
+            return [
+                'id'    => $material->id,
+                'value' => $material->id,
+                'name'  => $nombre,
+                'label' => $nombre,
+                'title' => $nombre,
+                'unidad_inventario' => $material->unidad_inventario,
+                'es_material' => true,
+                // Un hijo ya trae su talla en el material: la OP no necesita
+                // distribución, y el gasto de la receta genérica cae en esa talla.
+                'talla' => $this->concretos->tallaDelObjetivo($material),
+                'ficha' => $ficha ? ['nombre' => $ficha->nombre] : null,
+                'ficha_materiales' => $ficha?->materiales->map(fn ($fila) => [
+                    'material_id'       => $fila->material_componente_id,
+                    'nombre'            => trim(($fila->material?->codigo_material ? $fila->material->codigo_material . ' — ' : '') . $fila->material?->nombre_base),
+                    'consumo_estandar'  => (float) $fila->consumo_estandar,
+                    'unidad_medida'     => $fila->unidad_medida,
+                    'costo_asociado_teorico' => (float) $fila->costo_asociado_teorico,
+                    'precio_unitario'   => (float) ($preciosPorMaterial[$fila->material_componente_id] ?? 0),
+                    'metodo_costos'     => $metodoCostos,
+                    'existencia_actual' => (float) ($fila->material?->existencia_actual ?? 0),
+                    // También en la receta del material procesado: la línea
+                    // genérica se reparte entre los hijos de cada talla.
+                    'generico'          => (bool) ($fila->material?->generico ?? false),
+                    'familia'           => MaterialConcretoOpService::familiaDe($fila->material),
+                ])->values()->all() ?? [],
+            ];
+        })->values()->all();
+
+        // Hijos de las familias (el código del genérico) declaradas en las fichas:
+        // la OP gasta el hijo de cada talla pedida (COM-CAP-055-34 para la talla
+        // 34), así que el formulario necesita la talla de cada uno para derivarlo.
         $materialesComponente = $productos
             ->flatMap(fn ($producto) => collect($producto['ficha_materiales'])->pluck('material_id'))
             ->merge(collect($materialesProcesados)->flatMap(
@@ -597,6 +610,7 @@ class OrdenProduccionController extends Controller {
                         'codigo_material'   => $material->codigo_material,
                         'nombre_base'       => $material->nombre_base,
                         'familia'           => $familia,
+                        'talla'             => MaterialConcretoOpService::tallaDe($material),
                         'unidad_inventario' => $material->unidad_inventario ?: 'u',
                         'existencia_actual' => (float) ($material->existencia_actual ?? 0),
                         'precio_unitario'   => (float) ($preciosPorMaterial[$material->id] ?? 0),
@@ -667,8 +681,8 @@ class OrdenProduccionController extends Controller {
             ->values()
             ->all();
 
-        // Cada familia lleva sus materiales concretos ya proyectados, para que
-        // el selector de la OP muestre existencia y faltante de lo que se escoge.
+        // Cada familia lleva sus hijos ya proyectados, para que la OP muestre la
+        // existencia y el faltante del material que se gasta en cada talla.
         $opcionesFamilias = array_map(
             fn (array $opciones) => array_map($enriquecerConcreto, $opciones),
             $opcionesFamilias
@@ -752,8 +766,8 @@ class OrdenProduccionController extends Controller {
             'producto_referencia_id' => $productos,
             'producto_id'            => $productos,
             'materiales_procesados'  => $materialesProcesados,
-            // Materiales concretos de cada familia genérica: la OP elige aquí el
-            // que tiene el color o la talla que se va a consumir.
+            // Hijos de cada familia genérica con su talla: la OP gasta el hijo de
+            // la talla que pidió en su distribución.
             'materiales_familias'    => $opcionesFamilias,
             'taller_id'              => $talleres,
             'tipo'                   => [
@@ -844,22 +858,96 @@ class OrdenProduccionController extends Controller {
     }
 
     /**
-     * Valida el material concreto (color o talla) elegido en la OP para cada
-     * línea genérica de la ficha de sus productos y materiales a producir. Se
-     * comprueba antes de abrir la transacción para no dejar media OP creada.
+     * Unidades por talla que pide el formulario, en la forma en que las lee
+     * MaterialConcretoOpService: [tipo de objetivo][objetivo][talla] = unidades.
+     *
+     * La distribución por tallas es la fuente; un producto sin filas de talla
+     * (plantillas viejas o peticiones que solo mandan su cantidad) queda bajo la
+     * talla vacía. Un material procesado hijo de una base no necesita filas: trae
+     * su talla en el propio material, y esa es la que reparte el consumo de las
+     * líneas base de la ficha de su familia.
      *
      * @param  list<int>  $productoIds
-     * @param  list<int>  $materialIds
-     * @return array<string, array<int, array<int, int>>>
+     * @param  array<int, array{cantidad: int}>  $materialesPivot
+     * @return array<string, array<int, array<string, float>>>
      */
-    private function concretosDesdeRequest(Request $request, array $productoIds, array $materialIds, bool $exigir): array
+    private function unidadesPorTallaDesdeRequest(Request $request, array $productoIds, array $materialesPivot): array
     {
-        return $this->concretos->validar(
-            $productoIds,
-            $materialIds,
-            (array) $request->input('materiales_concretos', []),
-            $exigir
-        );
+        $tipoProducto = OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO;
+        $tipoMaterial = OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL;
+
+        $unidades = [];
+        $sinObjetivo = [];
+        $tallasObjetivo = $this->concretos->tallasDeObjetivos(array_map('intval', array_keys($materialesPivot)));
+
+        foreach ((array) $request->input('distribucion_tallas', []) as $fila) {
+            if (!is_array($fila)) {
+                continue;
+            }
+
+            $cantidad = (float) ($fila['cantidad_planificada'] ?? 0);
+            if ($cantidad <= 0) {
+                continue;
+            }
+
+            $talla = MaterialConcretoOpService::normalizarTalla($fila['talla'] ?? '');
+            $materialId = (int) ($fila['material_id'] ?? 0);
+
+            if ($materialId > 0) {
+                $unidades[$tipoMaterial][$materialId][$talla]
+                    = ($unidades[$tipoMaterial][$materialId][$talla] ?? 0) + $cantidad;
+
+                continue;
+            }
+
+            $productoId = (int) ($fila['producto_id'] ?? 0);
+
+            if ($productoId > 0) {
+                $unidades[$tipoProducto][$productoId][$talla]
+                    = ($unidades[$tipoProducto][$productoId][$talla] ?? 0) + $cantidad;
+            } else {
+                $sinObjetivo[$talla] = ($sinObjetivo[$talla] ?? 0) + $cantidad;
+            }
+        }
+
+        // Las tallas que el formulario no atribuye a ningún producto son de la OP:
+        // van al producto de referencia o al único producto elegido.
+        $destino = (int) $request->input('producto_referencia_id');
+        if ($destino <= 0 && count($productoIds) === 1) {
+            $destino = (int) $productoIds[0];
+        }
+
+        foreach ($sinObjetivo as $talla => $cantidad) {
+            if ($destino > 0) {
+                $unidades[$tipoProducto][$destino][$talla]
+                    = ($unidades[$tipoProducto][$destino][$talla] ?? 0) + $cantidad;
+            }
+        }
+
+        $cantidadesPlanas = array_map('floatval', (array) $request->input('productos_cantidad', []));
+
+        foreach ($productoIds as $productoId) {
+            if (isset($unidades[$tipoProducto][(int) $productoId])) {
+                continue;
+            }
+
+            $cantidad = (float) ($cantidadesPlanas[$productoId] ?? 0);
+            if ($cantidad > 0) {
+                $unidades[$tipoProducto][(int) $productoId] = ['' => $cantidad];
+            }
+        }
+
+        foreach ($materialesPivot as $materialId => $fila) {
+            $cantidad = (float) ($fila['cantidad'] ?? 0);
+            if ($cantidad <= 0) {
+                continue;
+            }
+
+            $talla = $tallasObjetivo[(int) $materialId] ?? '';
+            $unidades[$tipoMaterial][(int) $materialId] = [$talla => $cantidad];
+        }
+
+        return $unidades;
     }
 
     public function store(StoreOrdenProduccionRequest $request): RedirectResponse {
@@ -868,11 +956,17 @@ class OrdenProduccionController extends Controller {
         $materialesPivot = $this->materialesPivotDesdeRequest($request);
         $esModoMaterial = !empty($materialesPivot);
         $productosOp = $esModoMaterial ? [] : array_map('intval', (array) $request->input('productos', []));
+        $unidadesPorTalla = $this->unidadesPorTallaDesdeRequest($request, $productosOp, $materialesPivot);
 
-        // Ninguna línea genérica de la ficha puede entrar a producción sin su
-        // material concreto, ni ninguno de los que se gastan sin su precio: se
-        // comprueba antes de crear la OP.
-        $concretos = $this->concretosDesdeRequest($request, $productosOp, array_keys($materialesPivot), true);
+        // Cada talla pedida necesita su propio material hijo, y ninguno de los
+        // materiales que se van a gastar puede quedar sin precio: se comprueba
+        // antes de crear la OP.
+        $concretos = $this->concretos->validar(
+            $productosOp,
+            array_keys($materialesPivot),
+            $unidadesPorTalla,
+            true
+        );
 
         DB::beginTransaction();
 
@@ -929,16 +1023,13 @@ class OrdenProduccionController extends Controller {
             $this->sincronizarDistribucionMateriales($OrdenProduccion, $materialesPivot);
         }
 
-        $cantidadesMateriales = array_map(fn ($fila) => (float) $fila['cantidad'], $materialesPivot);
-
         // Aviso de materiales insuficientes según la ficha técnica de cada
         // producto o material procesado.
         $faltantes = $this->faltantesDeMateriales(
             $productosOp,
             (int) ($data['cantidad_planificada'] ?? 0),
-            array_map('floatval', (array) $request->input('productos_cantidad', [])),
+            $unidadesPorTalla,
             array_keys($materialesPivot),
-            $cantidadesMateriales,
             $concretos
         );
         $avisoFaltantes = null;
@@ -972,9 +1063,8 @@ class OrdenProduccionController extends Controller {
             $OrdenProduccion,
             $productosOp,
             (int) ($data['cantidad_planificada'] ?? 0),
-            array_map('floatval', (array) $request->input('productos_cantidad', [])),
+            $unidadesPorTalla,
             array_keys($materialesPivot),
-            $cantidadesMateriales,
             $concretos
         );
 
@@ -1077,9 +1167,6 @@ class OrdenProduccionController extends Controller {
             'distribucion_tallas.*.id' => ['nullable', 'integer'],
             'distribucion_tallas.*.talla' => ['nullable', 'string', 'max:255'],
             'distribucion_tallas.*.cantidad_planificada' => ['nullable', 'numeric', 'min:0'],
-            'materiales_concretos' => ['nullable', 'array'],
-            'materiales_concretos.*' => ['nullable', 'array'],
-            'materiales_concretos.*.*' => ['nullable', 'integer', 'min:1'],
         ]);
 
         DB::beginTransaction();
@@ -1150,26 +1237,30 @@ class OrdenProduccionController extends Controller {
             $this->sincronizarDistribucionMateriales($OrdenProduccion, $materialesPivot);
         }
 
-        // Un borrador puede quedar incompleto a propósito: se aceptan las
-        // elecciones válidas sin exigir que estén todas.
-        $concretos = $this->concretosDesdeRequest($request, $productosOp, array_keys($materialesPivot), false);
+        // Un borrador puede quedar incompleto a propósito: se resuelven los hijos
+        // de las tallas que ya se pidieron sin exigir que estén todas.
+        $unidadesPorTalla = $this->unidadesPorTallaDesdeRequest($request, $productosOp, $materialesPivot);
+        $concretos = $this->concretos->validar(
+            $productosOp,
+            array_keys($materialesPivot),
+            $unidadesPorTalla,
+            false
+        );
 
         if ($request->has('productos') || $request->has('materiales')) {
             $this->concretos->guardar((int) $OrdenProduccion->id, $concretos);
         } else {
-            // El guardado parcial no trajo objetivos: se conservan las
-            // elecciones ya registradas para que el kit no pierda el concreto.
+            // El guardado parcial no trajo objetivos: se conservan los hijos ya
+            // registrados para que el kit no los pierda.
             $concretos = $this->concretos->mapaDeOrden($OrdenProduccion);
         }
 
-        $cantidadesMateriales = array_map(fn ($fila) => (float) $fila['cantidad'], $materialesPivot);
         $this->sincronizarKitProceso(
             $OrdenProduccion,
             $productosOp,
             (int) ($data['cantidad_planificada'] ?? 0),
-            array_map('floatval', (array) $request->input('productos_cantidad', [])),
+            $unidadesPorTalla,
             array_keys($materialesPivot),
-            $cantidadesMateriales,
             $concretos
         );
 
@@ -1208,9 +1299,6 @@ class OrdenProduccionController extends Controller {
             'materiales.*' => ['integer', 'exists:materials,id'],
             'materiales_cantidad' => ['nullable', 'array'],
             'materiales_cantidad.*' => ['integer', 'min:1'],
-            'materiales_concretos' => ['nullable', 'array'],
-            'materiales_concretos.*' => ['nullable', 'array'],
-            'materiales_concretos.*.*' => ['nullable', 'integer', 'min:1'],
         ]);
 
         $OrdenProduccion = OrdenProduccion::findOrFail($id)->load('estadoOp');
@@ -1239,18 +1327,13 @@ class OrdenProduccionController extends Controller {
         }
 
         if ($esModoMaterial) {
-            $elegibles = Material::query()
-                ->whereIn('id', array_keys($materialesPivot))
-                ->where('material_procesado', true)
-                ->whereHas('fichaTecnica')
-                ->pluck('id')
-                ->map(fn ($materialId) => (int) $materialId)
-                ->all();
+            $elegibles = Material::idsProducibles(array_keys($materialesPivot));
 
             if (count($elegibles) !== count($materialesPivot)) {
                 DB::rollBack();
                 throw ValidationException::withMessages([
-                    'materiales' => 'Solo se pueden producir materiales con proceso y ficha técnica.',
+                    'materiales' => 'Solo se pueden producir materiales con proceso y ficha técnica. '
+                        . 'Si es hijo de una base, la receta va en su base.',
                 ]);
             }
         }
@@ -1311,12 +1394,20 @@ class OrdenProduccionController extends Controller {
             $OrdenProduccion->productos()->sync($productosOp);
         }
 
-        // Al editar se vuelve a exigir el material concreto de cada línea
-        // genérica y su precio: sin ellos, el kit, los compromisos y los costos no
-        // saben de qué color o talla se va a gastar la OP ni a cuánto sale.
-        if ($request->has('materiales_concretos')) {
+        // Al editar se vuelve a exigir el material hijo de cada talla pedida y su
+        // precio: sin ellos, el kit, los compromisos y los costos no saben de qué
+        // talla se va a gastar la OP ni a cuánto sale. Cuando el plan está
+        // bloqueado el formulario no lo envía y se conserva lo ya resuelto.
+        if ($request->has('productos') || $request->has('distribucion_tallas') || $tieneMaterialesEnviados) {
+            $unidadesPorTalla = $this->unidadesPorTallaDesdeRequest($request, $productosOp, $materialesPivot);
+
             try {
-                $concretos = $this->concretosDesdeRequest($request, $productosOp, array_keys($materialesPivot), true);
+                $concretos = $this->concretos->validar(
+                    $productosOp,
+                    array_keys($materialesPivot),
+                    $unidadesPorTalla,
+                    true
+                );
             } catch (ValidationException $e) {
                 DB::rollBack();
 
@@ -1326,6 +1417,7 @@ class OrdenProduccionController extends Controller {
             $this->concretos->guardar((int) $OrdenProduccion->id, $concretos);
         } else {
             $concretos = $this->concretos->mapaDeOrden($OrdenProduccion);
+            $unidadesPorTalla = $this->concretos->unidadesPorTalla($OrdenProduccion);
         }
 
         if ($tieneMaterialesEnviados || $esModoMaterial) {
@@ -1336,17 +1428,14 @@ class OrdenProduccionController extends Controller {
             $this->sincronizarDistribucionMateriales($OrdenProduccion, $materialesPivot);
         }
 
-        $cantidadesMateriales = array_map(fn ($fila) => (float) $fila['cantidad'], $materialesPivot);
-
         // Si la OP cambia de productos o cantidades, el kit se mantiene
         // sincronizado: crea las filas faltantes y actualiza las cantidades.
         $this->sincronizarKitProceso(
             $OrdenProduccion,
             $productosOp,
             (int) ($data['cantidad_planificada'] ?? $OrdenProduccion->cantidad_planificada ?? 0),
-            array_map('floatval', (array) $request->input('productos_cantidad', [])),
+            $unidadesPorTalla,
             array_keys($materialesPivot),
-            $cantidadesMateriales,
             $concretos
         );
 
@@ -1402,24 +1491,45 @@ class OrdenProduccionController extends Controller {
     }
 
     /**
-     * Necesidad agregada de materiales: consumo_estandar de la ficha × cantidad
-     * del producto o material procesado. Si no viene el mapa de cantidades por
-     * objetivo se usa la cantidad planificada total de la OP.
+     * Unidades de un objetivo dentro del mapa por tallas. Si el mapa no trae nada
+     * de ese objetivo pero sí de otros, el objetivo no produce unidades; si viene
+     * vacío (petición sin plan) se usa la cantidad planificada total de la OP bajo
+     * la talla vacía.
      *
-     * Cada línea genérica de la ficha se resuelve contra el material concreto
-     * (color o talla) elegido en la OP, que es el que realmente se consume.
+     * @param  array<string, array<int, array<string, float>>>  $unidadesPorTalla
+     * @return array<string, float>
+     */
+    private function unidadesDeObjetivo(array $unidadesPorTalla, string $tipo, int $objetivoId, int $cantidadPlanificada, string $talla = ''): array
+    {
+        if (isset($unidadesPorTalla[$tipo][$objetivoId])) {
+            return $unidadesPorTalla[$tipo][$objetivoId];
+        }
+
+        // Sin mapa de unidades se reparte todo en la cantidad planificada, y esa
+        // cantidad es de la talla que trae el material objetivo.
+        return empty($unidadesPorTalla) ? [$talla => (float) $cantidadPlanificada] : [];
+    }
+
+    /**
+     * Necesidad agregada de materiales: consumo_estandar de la ficha × unidades del
+     * producto o material procesado que la OP produce. Si no viene el mapa de
+     * unidades se usa la cantidad planificada total de la OP.
      *
-     * @param  array<int, float>  $cantidadesPorProducto
-     * @param  array<int, float>  $cantidadesPorMaterial
-     * @param  array<string, array<int, array<int, int>>>  $concretos
+     * Cada línea genérica de la ficha se reparte entre los materiales hijos de las
+     * tallas pedidas, que son los que realmente se consumen; un material sin
+     * familia entra tal como lo declara la ficha.
+     *
+     * @param  list<int>  $productoIds
+     * @param  array<string, array<int, array<string, float>>>  $unidadesPorTalla
+     * @param  list<int>  $materialIds
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $concretos
      * @return array<int, array{nombre:string, unidad:string, necesita:float, hay:float}>
      */
     private function necesidadMateriales(
         array $productoIds,
         int $cantidadPlanificada,
-        array $cantidadesPorProducto = [],
+        array $unidadesPorTalla = [],
         array $materialIds = [],
-        array $cantidadesPorMaterial = [],
         array $concretos = []
     ): array {
         if (empty($productoIds) && empty($materialIds)) {
@@ -1438,9 +1548,12 @@ class OrdenProduccionController extends Controller {
             $objetivos->push([
                 'tipo' => OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
                 'id' => (int) $producto->id,
-                'cantidad' => array_key_exists($producto->id, $cantidadesPorProducto)
-                    ? (float) $cantidadesPorProducto[$producto->id]
-                    : ($cantidadesPorProducto ? 0 : $cantidadPlanificada),
+                'por_talla' => $this->unidadesDeObjetivo(
+                    $unidadesPorTalla,
+                    OrdenProduccionMaterialConcreto::OBJETIVO_PRODUCTO,
+                    (int) $producto->id,
+                    $cantidadPlanificada
+                ),
                 'ficha' => $producto->fichaTecnica->first(),
             ]);
         }
@@ -1450,20 +1563,28 @@ class OrdenProduccionController extends Controller {
                 ->whereIn('id', $materialIds)
                 ->get();
 
+            // La receta de un hijo es la de su base, y la talla que gasta es la
+            // que trae el propio material.
+            $fichasDeMaterial = Material::fichasAplicables($materiales);
+
             foreach ($materiales as $material) {
                 $objetivos->push([
                     'tipo' => OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
                     'id' => (int) $material->id,
-                    'cantidad' => array_key_exists($material->id, $cantidadesPorMaterial)
-                        ? (float) $cantidadesPorMaterial[$material->id]
-                        : ($cantidadesPorMaterial ? 0 : $cantidadPlanificada),
-                    'ficha' => $material->fichaTecnica->first(),
+                    'por_talla' => $this->unidadesDeObjetivo(
+                        $unidadesPorTalla,
+                        OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
+                        (int) $material->id,
+                        $cantidadPlanificada,
+                        $this->concretos->tallaDelObjetivo($material)
+                    ),
+                    'ficha' => $fichasDeMaterial[(int) $material->id] ?? null,
                 ]);
             }
         }
 
         foreach ($objetivos as $objetivo) {
-            if ($objetivo['cantidad'] <= 0 || !$objetivo['ficha']) {
+            if (array_sum($objetivo['por_talla']) <= 0 || !$objetivo['ficha']) {
                 continue;
             }
 
@@ -1473,23 +1594,30 @@ class OrdenProduccionController extends Controller {
                     continue;
                 }
 
-                $material = $this->concretos->materialResuelto(
+                $reparto = $this->concretos->repartir(
                     $concretos,
-                    $materialesConcretos,
                     $objetivo['tipo'],
                     (int) $objetivo['id'],
-                    $materialDeFicha
+                    (int) $fila->material_componente_id,
+                    $objetivo['por_talla']
                 );
-                $id = (int) $material->id;
-                if (!isset($necesidad[$id])) {
-                    $necesidad[$id] = [
-                        'nombre'   => trim(($material->codigo_material ? $material->codigo_material . ' — ' : '') . $material->nombre_base),
-                        'unidad'   => $fila->unidad_medida ?: ($material->unidad_inventario ?: 'u'),
-                        'necesita' => 0,
-                        'hay'      => (float) ($material->existencia_actual ?? 0),
-                    ];
+
+                foreach ($reparto as $materialId => $unidades) {
+                    $material = $materialId === (int) $materialDeFicha->id
+                        ? $materialDeFicha
+                        : ($materialesConcretos->get($materialId) ?? $materialDeFicha);
+
+                    if (!isset($necesidad[$materialId])) {
+                        $necesidad[$materialId] = [
+                            'nombre'   => trim(($material->codigo_material ? $material->codigo_material . ' — ' : '') . $material->nombre_base),
+                            'unidad'   => $fila->unidad_medida ?: ($material->unidad_inventario ?: 'u'),
+                            'necesita' => 0,
+                            'hay'      => (float) ($material->existencia_actual ?? 0),
+                        ];
+                    }
+
+                    $necesidad[$materialId]['necesita'] += (float) $fila->consumo_estandar * $unidades;
                 }
-                $necesidad[$id]['necesita'] += (float) $fila->consumo_estandar * $objetivo['cantidad'];
             }
         }
 
@@ -1498,21 +1626,24 @@ class OrdenProduccionController extends Controller {
 
     /**
      * Materiales cuya necesidad supera la existencia actual en inventario.
+     *
+     * @param  list<int>  $productoIds
+     * @param  array<string, array<int, array<string, float>>>  $unidadesPorTalla
+     * @param  list<int>  $materialIds
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $concretos
      */
     private function faltantesDeMateriales(
         array $productoIds,
         int $cantidadPlanificada,
-        array $cantidadesPorProducto = [],
+        array $unidadesPorTalla = [],
         array $materialIds = [],
-        array $cantidadesPorMaterial = [],
         array $concretos = []
     ): array {
         return collect($this->necesidadMateriales(
             $productoIds,
             $cantidadPlanificada,
-            $cantidadesPorProducto,
+            $unidadesPorTalla,
             $materialIds,
-            $cantidadesPorMaterial,
             $concretos
         ))
             ->map(fn ($fila) => $fila + ['faltante' => max(0, $fila['necesita'] - $fila['hay'])])
@@ -1521,18 +1652,23 @@ class OrdenProduccionController extends Controller {
     }
 
     /**
-     * Sincroniza el KitProceso de la OP: una fila por material de la ficha
-     * técnica, con estado_requerido y proveedor vacíos hasta que el usuario
-     * los defina. Al editar una OP se actualizan las cantidades y se crean
-     * las filas que falten, sin pisar el trabajo ya registrado.
+     * Sincroniza el KitProceso de la OP: una fila por material que la orden va a
+     * gastar (el hijo de cada talla en las líneas genéricas), con estado_requerido
+     * y proveedor vacíos hasta que el usuario los defina. Al editar una OP se
+     * actualizan las cantidades y se crean las filas que falten, sin pisar el
+     * trabajo ya registrado.
+     *
+     * @param  list<int>  $productoIds
+     * @param  array<string, array<int, array<string, float>>>  $unidadesPorTalla
+     * @param  list<int>  $materialIds
+     * @param  array<string, array<int, array<int, array<string, int>>>>  $concretos
      */
     private function sincronizarKitProceso(
         OrdenProduccion $op,
         array $productoIds,
         int $cantidadPlanificada,
-        array $cantidadesPorProducto = [],
+        array $unidadesPorTalla = [],
         array $materialIds = [],
-        array $cantidadesPorMaterial = [],
         array $concretos = []
     ): void {
         if (empty($productoIds) && empty($materialIds)) {
@@ -1542,9 +1678,8 @@ class OrdenProduccionController extends Controller {
         $necesidad = $this->necesidadMateriales(
             $productoIds,
             $cantidadPlanificada,
-            $cantidadesPorProducto,
+            $unidadesPorTalla,
             $materialIds,
-            $cantidadesPorMaterial,
             $concretos
         );
         if (empty($necesidad)) {

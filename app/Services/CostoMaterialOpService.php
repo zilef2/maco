@@ -221,7 +221,7 @@ class CostoMaterialOpService
         foreach ($this->materialesObjetivo($op) as $materialObjetivo) {
             $this->sumarFicha(
                 $necesidad,
-                $materialObjetivo->fichaTecnica->first(),
+                $materialObjetivo->fichaAplicable(),
                 $concretos,
                 OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
                 (int) $materialObjetivo->id,
@@ -330,14 +330,18 @@ class CostoMaterialOpService
         }
 
         foreach ($this->materialesObjetivo($op) as $materialObjetivo) {
-            foreach ($materialObjetivo->fichaTecnica as $ficha) {
-                $anotar(
-                    $ficha,
-                    OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
-                    (int) $materialObjetivo->id,
-                    $porTalla[OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL][(int) $materialObjetivo->id] ?? []
-                );
+            $ficha = $materialObjetivo->fichaAplicable();
+
+            if (!$ficha) {
+                continue;
             }
+
+            $anotar(
+                $ficha,
+                OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL,
+                (int) $materialObjetivo->id,
+                $porTalla[OrdenProduccionMaterialConcreto::OBJETIVO_MATERIAL][(int) $materialObjetivo->id] ?? []
+            );
         }
 
         return $unidades;

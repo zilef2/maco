@@ -6,9 +6,11 @@ import PrimaryButton from '@/components/PrimaryButton.vue';
 import SecondaryButton from '@/components/SecondaryButton.vue';
 import TextInput from '@/components/TextInput.vue';
 import EditorMateriales from '@/pages/FichaTecnicaMateriales/EditorMateriales.vue';
+import SelectorColores from '@/pages/Material/SelectorColores.vue';
+import SelectorTallas from '@/pages/Material/SelectorTallas.vue';
 import { ClipboardDocumentListIcon, ExclamationTriangleIcon, SwatchIcon } from '@heroicons/vue/24/solid';
 import { useForm} from '@inertiajs/vue3';
-import { normalizarFragmentoCodigo } from '@/lib/utils';
+import { dividirLista as trozos, normalizarFragmentoCodigo } from '@/lib/utils';
 import { onMounted, computed, reactive, watch, watchEffect } from 'vue';
 import '@vuepic/vue-datepicker/dist/main.css'
 import vSelect from "vue-select";
@@ -90,61 +92,13 @@ props.titulos.forEach((names: any) => {
         })
 });
 
-const camposNormales = printForm.filter((campo) => campo.type !== 'boolean');
-const camposBooleanos = printForm.filter(
-    (campo) => campo.type === 'boolean' && !['generico', 'maneja_color', 'maneja_otra_variante', 'maneja_talla'].includes(campo.idd),
-);
-
-/** Qué es el material dentro de su familia: la base, un hijo o uno sin base. */
-const ROLES: Array<{ value: RolMaterial; label: string; descripcion: string }> = [
-    {
-        value: 'base',
-        label: 'Material base',
-        descripcion: 'Representa a toda la familia. No lleva color, talla, existencia ni precio propios: la ficha técnica se anota aquí y su precio sale del promedio de sus hijos.',
-    },
-    {
-        value: 'hijo',
-        label: 'Hijo de una base',
-        descripcion: 'Un material concreto de una base (TEL-ALG-001-05). Escribe varias tallas o varios colores y se crea un material por cada valor.',
-    },
-    {
-        value: 'huerfano',
-        label: 'Huérfano',
-        descripcion: 'No tiene base arriba: la ficha lo cita directo y se consume tal cual. Lleva un solo valor de talla y uno de color.',
-    },
-];
-
-// Una base no tiene datos propios de variante ni de compra: se ocultan, se
-// limpian y dejan de ser obligatorios. Su precio lo aporta el promedio de sus
-// similares, así que tampoco se pide al crearla.
-const camposOmitidosPorBase = [
-    'existencia_actual',
-    'modelo_diseno_acabado',
-    'color',
-    'talla_tamano',
-    'variante_atributo_sugerido',
-    'proveedor_habitual',
-];
-
-/** Lo que el hijo toma prestado de su base y por eso no se digita. */
-const camposDeLaBase = ['categoria', 'codigo_categoria', 'nombre_base', 'codigo_base', 'unidad_inventario'];
-
-const esBase = computed(() => form.rol === 'base');
-const esHijo = computed(() => form.rol === 'hijo');
-
 const camposOcultos = computed(() => [
     ...(esBase.value ? camposOmitidosPorBase : []),
     ...(esHijo.value ? camposDeLaBase : []),
 ]);
 
-/** `estado` se cambia desde el encabezado, siempre a la vista. */
-const camposVisibles = computed(() => camposNormales.filter(
-    (campo) => !camposOcultos.value.includes(campo.idd) && campo.idd !== 'estado',
-));
-
-const camposBooleanosVisibles = computed(() => camposBooleanos.filter(
-    (campo) => !(esHijo.value && campo.idd === 'material_procesado'),
-));
+const etiquetaCampo = (campo: string, fallback = campo): string =>
+    lang().t('app.label')[campo] || fallback;
 
 const hayProveedores = computed(() => (props.losSelect?.proveedor_habitual?.length || 0) > 0);
 const esMaterialProcesado = computed(() => Number(form.material_procesado) === 1);
@@ -158,6 +112,20 @@ const baseElegida = computed<any>(() => {
     const id = Number(form.material_base_id);
 
     return basesDisponibles.value.find((b: any) => Number(b.id) === id) ?? null;
+});
+
+/**
+ * El nombre base de los hijos se digita, pero cambiar de base lo sugiere: entra el
+ * de la familia y quien crea puede afinarlo («Badana ele» en vez de «Capellada»). Si
+ * ya estaba editado a mano, no se pisa.
+ */
+watch(baseElegida, (nueva: any, anterior: any) => {
+    const escrito = String(form.nombre_base ?? '').trim();
+    const heredado = String(anterior?.nombre_base ?? '').trim();
+
+    if (escrito === '' || escrito === heredado) {
+        form.nombre_base = String(nueva?.nombre_base ?? '');
+    }
 });
 
 const descripcionRol = computed(() =>
@@ -249,27 +217,33 @@ const dejarDeEscribirCodigo = (campo: string) => {
     form[campo] = codigosConocidos(campo).some((codigo: any) => codigo.valor === valor) ? valor : '';
 };
 
-/** «S, M» en una celda de variante son dos valores, no uno (y «S, S» es uno solo). */
-const trozos = (texto: any): string[] => {
-    const vistos = new Set<string>();
+/** Un material es una presentación: su color y su talla. */
+type Presentacion = { color: string; talla: string };
 
-    return String(texto ?? '')
-        .split(/[,;]/)
-        .map((trozo) => trozo.trim())
-        .filter((trozo) => {
-            const clave = trozo.toLowerCase();
-            if (trozo === '' || vistos.has(clave)) return false;
-            vistos.add(clave);
+/**
+ * Cada talla con cada color, que es como los crea el servidor: «41, 42» con
+ * «Negro» son dos hijos (41-Negro y 42-Negro), no tres materiales.
+ */
+const combinaciones = (tallas: string[], colores: string[]): Presentacion[] =>
+    (colores.length ? colores : ['']).flatMap((color) =>
+        (tallas.length ? tallas : ['']).map((talla) => ({ color, talla }))
+    );
 
-            return true;
-        });
+/** Sin distinguir mayúsculas, para comparar con lo que ya tiene la familia. */
+const claveDe = (presentacion: Presentacion): string =>
+    `${presentacion.color.toLowerCase()}|${presentacion.talla.toLowerCase()}`;
+
+/** «El color Negro en la talla 41», como lo llama el servidor al rechazarlo. */
+const nombreDe = ({ color, talla }: Presentacion): string => {
+    if (color && talla) return `El color ${color} en la talla ${talla}`;
+
+    return color ? `El color ${color}` : `La talla ${talla}`;
 };
 
-/** Cada talla es un material y cada color es otro: las listas van separadas. */
-const valoresHijos = computed<Array<{ tipo: string; nombre: string }>>(() => [
-    ...trozos(form.talla_tamano).map((nombre) => ({ tipo: 'talla', nombre })),
-    ...trozos(form.color).map((nombre) => ({ tipo: 'color', nombre })),
-]);
+/** Los materiales que se van a crear, uno por presentación. */
+const presentacionesPorCrear = computed<Presentacion[]>(() =>
+    combinaciones(trozos(form.talla_tamano), trozos(form.color))
+);
 
 /**
  * «Maneja talla» no se digita: es consecuencia de escribir la talla, igual que
@@ -282,11 +256,30 @@ const sincronizarManejaTalla = (): void => {
 watch(() => form.talla_tamano, sincronizarManejaTalla);
 
 /**
- * El nombre del material tampoco se digita: es el nombre base con su color, el
- * mismo que arma el servidor y el que muestra el listado.
+ * El nombre con el que nace cada material: el nombre base más SU color. «Rojo, Azul»
+ * son dos materiales y dos nombres («Badana ele Rojo», «Badana ele Azul»), nunca una
+ * lista. Es la misma regla del servidor y la que muestra el listado.
  */
+const nombreBaseEfectivo = computed(() =>
+    String(form.nombre_base ?? '').trim() || String(baseElegida.value?.nombre_base ?? '').trim()
+);
+
+/**
+ * «Badana ele Rojo 41»: el nombre base, el color y la talla de este material. Las
+ * tallas que no distinguen (única, no aplica) no se escriben, y es la misma regla del
+ * modelo al guardar.
+ */
+const SIN_TALLA_EN_NOMBRE = ['no aplica', 'unica', 'única'];
+
+const nombreDelMaterial = (color: string, talla = ''): string => {
+    const tallaVisible = SIN_TALLA_EN_NOMBRE.includes(talla.trim().toLowerCase()) ? '' : talla.trim();
+
+    return `${nombreBaseEfectivo.value} ${color} ${tallaVisible}`.replace(/\s+/g, ' ').trim();
+};
+
+/** La vista previa del campo muestra el primero de la tanda. */
 const nombreMaterialAutomatico = computed(() =>
-    `${form.nombre_base ?? ''} ${form.color ?? ''}`.replace(/\s+/g, ' ').trim()
+    nombreDelMaterial(trozos(form.color)[0] ?? '', trozos(form.talla_tamano)[0] ?? '')
 );
 
 const sincronizarNombreMaterial = (): void => {
@@ -312,16 +305,20 @@ const codigosHijos = computed<string[]>(() => {
 
     let mayor = mayorConsecutivo(prefijo);
 
-    return (valoresHijos.value.length ? valoresHijos.value : [null]).map(() =>
+    return presentacionesPorCrear.value.map(() =>
         `${prefijo}-${String(++mayor).padStart(2, '0')}`);
 });
 
 const ayudaVariante = (campo: string): string => {
-    const etiqueta = campo === 'color' ? 'color' : 'talla';
+    if (campo === 'color') {
+        return esHijo.value
+            ? 'Se eligen de la lista de colores del material. Cada color crea su hijo con su nombre: «Badana ele Rojo» y «Badana ele Azul».'
+            : 'Se eligen de la lista de colores del material; cada color sale como un material propio del mismo par de códigos.';
+    }
 
     return esHijo.value
-        ? `Un material por cada ${etiqueta}: escribe «S, M» y se crean dos hijos de la base. Ninguna puede coincidir con la ${etiqueta} de otro hijo.`
-        : `Un solo valor, sin comas: el material queda identificado por su ${etiqueta}.`;
+        ? 'Las tallas van todas a la vista y se marcan una por una. Cada talla con su color es un hijo; solo choca el par exacto que ya tiene otro.'
+        : 'Las tallas van todas a la vista y se marcan una por una. Cada talla marcada sale como un material propio del mismo par de códigos.';
 };
 
 /** Los hijos que ya tiene la base elegida, con la talla y el color de cada uno. */
@@ -335,30 +332,27 @@ const hijosDeLaBase = computed<any[]>(() => {
 });
 
 /**
- * Lo que no deja crear el material: una variante que otro hijo de la base ya
- * tiene y, fuera de un hijo, la lista de tallas o colores que solo cabe en la
- * familia. El index no admite dos materiales de la misma base en la misma talla,
- * y el servidor verifica lo mismo al guardar.
+ * Lo que no deja crear el material: el par de color y talla que otro hijo de la
+ * base ya tiene. El index no admite dos materiales de la misma base con el mismo
+ * par, y el servidor verifica lo mismo al guardar. Un huérfano no tiene base arriba
+ * ni familia con qué comparar: cada valor del formulario sale como su propio
+ * material, con su código del par.
  */
 const conflictosVariantes = computed<string[]>(() => {
-    if (esBase.value) return [];
-
-    if (!esHijo.value) {
-        return (['talla_tamano', 'color'] as const)
-            .filter((campo) => trozos(form[campo]).length > 1)
-            .map((campo) => `Un material sin base lleva un solo valor en ${campo === 'color' ? 'Color' : 'Talla / tamaño'}.`);
-    }
+    if (!esHijo.value) return [];
 
     const tomadas = new Map<string, string>();
     hijosDeLaBase.value.forEach((hijo: any) => {
         const codigo = String(hijo?.codigo_material ?? '');
-        trozos(hijo?.talla_tamano).forEach((valor) => tomadas.set('talla|' + valor.toLowerCase(), codigo));
-        trozos(hijo?.color).forEach((valor) => tomadas.set('color|' + valor.toLowerCase(), codigo));
+
+        combinaciones(trozos(hijo?.talla_tamano), trozos(hijo?.color)).forEach((presentacion) =>
+            tomadas.set(claveDe(presentacion), codigo)
+        );
     });
 
-    return valoresHijos.value
-        .filter((valor) => tomadas.has(valor.tipo + '|' + valor.nombre.toLowerCase()))
-        .map((valor) => `${valor.tipo === 'color' ? 'El color' : 'La talla'} ${valor.nombre} ya la tiene el material ${tomadas.get(valor.tipo + '|' + valor.nombre.toLowerCase())}.`);
+    return presentacionesPorCrear.value
+        .filter((presentacion) => tomadas.has(claveDe(presentacion)))
+        .map((presentacion) => `${nombreDe(presentacion)} ya lo tiene el material ${tomadas.get(claveDe(presentacion))}.`);
 });
 
 watch(() => form.rol, (nuevo) => {
@@ -373,9 +367,9 @@ watch(() => form.rol, (nuevo) => {
         form.maneja_otra_variante = false;
     }
 
-    // La ficha vive en la base: un hijo no se declara procesado.
+    // Un hijo también se puede fabricar: es el artículo concreto de una talla. Su
+    // receta, en cambio, se anota en la base.
     if (nuevo === 'hijo') {
-        form.material_procesado = 0;
         sincronizarManejaTalla();
     }
 
@@ -440,33 +434,27 @@ const abreviar = (nombre: string | null | undefined): string => {
     return abreviatura.slice(0, 3);
 };
 
-const generarCodigoMaterial = () => {
-    // Un hijo no se numera solo: su código es el de la base más un consecutivo, y
-    // eso lo calcula el servidor al crear cada material de la lista.
-    if (esHijo.value) {
-        form.codigo_material = '';
-        return;
-    }
-
+/** El par (COM-CAP) que forma el código de un material sin base. */
+const prefijoDelPar = computed(() => {
     const cat = normalizarFragmentoCodigo(form.codigo_categoria) || abreviar(form.categoria);
     const base = normalizarFragmentoCodigo(form.codigo_base) || abreviar(form.nombre_base);
 
-    if (!cat || !base) {
-        form.codigo_material = '';
-        return;
-    }
+    return cat && base ? `${cat}-${base}` : '';
+});
 
-    const prefijo = `${cat}-${base}`;
+// Número más alto usado por el par, contando base e hijos: COM-CAP-055 y
+// COM-CAP-055-34 valen 55. Es el mismo criterio del servidor, que tampoco
+// mira la forma del código para saber si el material es base.
+const mayorNumeroDelPar = computed(() => {
+    const prefijo = prefijoDelPar.value;
+    if (!prefijo) return 0;
 
     const listaMateriales = [
         ...(Array.isArray(props.materiales) ? props.materiales : []),
         ...(Array.isArray(props.losSelect?.materiales) ? props.losSelect.materiales : []),
     ];
 
-    // Número más alto usado por el par, contando base e hijos: COM-CAP-055 y
-    // COM-CAP-055-34 valen 55. Es el mismo criterio del servidor, que tampoco
-    // mira la forma del código para saber si el material es base.
-    const mayor = listaMateriales.reduce((max: number, m: any) => {
+    return listaMateriales.reduce((max: number, m: any) => {
         const cod = (m?.codigo_material
             || (typeof m?.name === 'string' && m.name.includes('—') ? m.name.split('—')[0].trim() : '')
         || '').toUpperCase();
@@ -476,8 +464,41 @@ const generarCodigoMaterial = () => {
 
         return Number.isFinite(numero) && numero > max ? numero : max;
     }, 0);
+});
 
-    form.codigo_material = `${prefijo}-${String(mayor + 1).padStart(3, '0')}`;
+/**
+ * Los códigos que va a dar el servidor a cada material que no cuelga de una base:
+ * el siguiente número libre del par, uno por presentación. Una base es siempre una
+ * sola fila, así que también le sirve la previsión.
+ */
+const codigosDelPar = computed<string[]>(() => {
+    const prefijo = prefijoDelPar.value;
+    if (!prefijo || esHijo.value) return [];
+
+    let mayor = mayorNumeroDelPar.value;
+
+    return presentacionesPorCrear.value.map(() =>
+        `${prefijo}-${String(++mayor).padStart(3, '0')}`);
+});
+
+/** Lo que se va a crear: un material por presentación, con su código previsto. */
+const codigosPorCrear = computed<string[]>(() =>
+    esHijo.value ? codigosHijos.value : codigosDelPar.value
+);
+
+/** El código y el nombre de cada material de la tanda, en el orden en que se crean. */
+const materialesPorCrear = computed<Array<{ codigo: string; nombre: string }>>(() =>
+    presentacionesPorCrear.value.map((presentacion, indice) => ({
+        codigo: codigosPorCrear.value[indice] ?? '',
+        nombre: nombreDelMaterial(presentacion.color, presentacion.talla),
+    }))
+);
+
+const generarCodigoMaterial = () => {
+    // Ninguno se numera a mano: el servidor reparte los códigos al crear la lista
+    // (el de la base más un consecutivo para el hijo, el siguiente libre del par
+    // para el huérfano). Aquí solo se muestra el primero de la tanda.
+    form.codigo_material = codigosPorCrear.value[0] ?? '';
 };
 
 watch(
@@ -580,7 +601,7 @@ watchEffect(() => {
                             <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
                                 <ClipboardDocumentListIcon class="w-5 h-5" />
                             </span>
-                            {{ lang().t('app.label.add') }} {{ props.title }}
+                            Registrando {{ props.title }}
                         </h2>
                         <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400 pl-10">
                             Completa los datos del nuevo material.
@@ -650,14 +671,18 @@ watchEffect(() => {
                                     Todavía no hay materiales base. Crea primero la base para poder agregarle hijos.
                                 </p>
                             </div>
-                            <p v-if="codigosHijos.length" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                Se crearán {{ codigosHijos.length }} materiales:
-                                <span class="font-mono">{{ codigosHijos.join(', ') }}</span>
+                            <p v-if="esHijo && materialesPorCrear.length" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                Se crearán {{ materialesPorCrear.length }} hijos de
+                                {{ baseElegida?.codigo_material ?? 'la base' }}:
+                                <span v-for="hijo in materialesPorCrear" :key="hijo.codigo || hijo.nombre"
+                                    class="mt-1 mr-1 inline-block rounded bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 font-mono">
+                                    {{ hijo.codigo }} · {{ hijo.nombre }}
+                                </span>
                             </p>
                             <InputError class="mt-1" :message="form.errors.material_base_id" />
                         </div>
 
-                        <!-- La talla y el color tienen que quedar únicos en la familia -->
+                        <!-- El par de color y talla tiene que quedar único en la familia -->
                         <div v-if="conflictosVariantes.length"
                             class="mb-5 flex items-start gap-2 rounded-lg border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-900/20 px-3 py-2">
                             <ExclamationTriangleIcon class="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
@@ -667,198 +692,273 @@ watchEffect(() => {
                                     {{ conflicto }}
                                 </p>
                                 <p class="mt-0.5 text-xs text-red-600/80 dark:text-red-400/80">
-                                    Cada variante de la base vive en un solo material.
+                                    Un mismo color puede estar en otra talla y otra talla en otro color; lo que no se
+                                    repite en la familia es el par completo.
                                 </p>
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
-                            <template v-for="(atributosform, indice) in camposVisibles" :key="indice">
-
-                                <!-- código material: lo arma el servidor con el par categoría/base -->
-                                <div v-if="atributosform.idd === 'codigo_material'">
-                                    <InputLabel :for="atributosform.label"
-                                        :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
-                                    <TextInput :id="atributosform.idd" class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60 font-mono font-medium"
-                                        :model-value="esHijo ? codigosHijos.join(', ') : form.codigo_material" disabled
-                                        :placeholder="esHijo ? 'Se arma con el código de la base' : 'Se genera automáticamente'" />
-                                    <p v-if="esHijo" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        Cada talla y cada color escribidos abajo sale como un material propio de
-                                        {{ baseElegida?.codigo_material ?? 'la base' }}. Si no escribes ninguno, se crea
-                                        un solo hijo sin variante.
-                                    </p>
-                                    <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        Se forma con el código de la categoría y el código base, más el siguiente número
-                                        libre de esa combinación (TEX-LFI-004). El código no dice qué rol tiene el
-                                        material: eso lo define la selección de arriba. Ningún número puede ser 0.
-                                    </p>
-                                    <InputError class="mt-2" :message="form.errors.codigo_material" />
-                                </div>
-
-                                <!-- nombre material: el nombre base con su color, nunca se digita -->
-                                <div v-else-if="atributosform.idd === 'nombre_material'">
-                                    <InputLabel for="nombre_material" value="Nombre del material" />
-                                    <TextInput id="nombre_material"
-                                        class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60"
-                                        :model-value="nombreMaterialAutomatico" disabled
-                                        placeholder="Se arma con el nombre base y el color" />
-                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        Es el nombre base más el color, con espacios de sobra quitados. El listado
-                                        muestra este nombre y el servidor lo escribe solo al guardar.
-                                    </p>
-                                    <InputError class="mt-2" :message="form.errors.nombre_material" />
-                                </div>
-
-                                <!-- par de códigos que forma el prefijo del material -->
-                                <div v-else-if="['codigo_categoria', 'codigo_base'].includes(atributosform.idd)">
-                                    <InputLabel :for="atributosform.label"
-                                        :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
-
-                                    <v-select v-if="!codigoEsOtro(atributosform.idd)" :id="atributosform.idd"
-                                        class="mt-1 block w-full"
-                                        :options="opcionesCodigo(atributosform.idd)"
-                                        label="etiqueta"
-                                        :reduce="(opcion: any) => opcion.valor"
-                                        :model-value="normalizarFragmentoCodigo(form[atributosform.idd]) || null"
-                                        :reset-on-options-change="false"
-                                        placeholder="Elegir un código"
-                                        @update:model-value="(opcion: any) => elegirCodigo(atributosform.idd, opcion)" />
-
-                                    <div v-else class="mt-1 flex items-start gap-2">
-                                        <TextInput :id="atributosform.idd" type="text"
-                                            class="block w-full uppercase tracking-widest"
-                                            v-model="form[atributosform.idd]" :maxlength="3"
-                                            :placeholder="atributosform.idd === 'codigo_categoria' ? 'TEX' : 'LFI'"
-                                            @blur="form[atributosform.idd] = normalizarFragmentoCodigo(form[atributosform.idd])"
-                                            :error="form.errors[atributosform.idd]" />
-                                        <button type="button" @click="dejarDeEscribirCodigo(atributosform.idd)"
-                                            class="shrink-0 rounded-md border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-medium text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800">
-                                            Elegir de la lista
-                                        </button>
-                                    </div>
-
-                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        <template v-if="atributosform.idd === 'codigo_base'">
-                                            Se elige del diccionario y su nombre base viene con él
-                                            (LFI — Lona Fidenza Lafayette). Con «Otro» se escribe un código
-                                            nuevo, de hasta 3 letras, y abajo su nombre.
-                                        </template>
-                                        <template v-else>
-                                            Se elige del diccionario y su categoría viene con él
-                                            (COM — Componentes). Con «Otro» se escribe un código nuevo, de
-                                            hasta 3 letras.
-                                        </template>
-                                    </p>
-                                    <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
-                                </div>
-
-                                <!-- proveedor habitual: seleccionable de la entidad Proveedor (FK) -->
-                                <div v-else-if="atributosform.idd === 'proveedor_habitual'">
-                                    <InputLabel :for="atributosform.label"
-                                        :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
-                                    <v-select v-if="hayProveedores"
-                                        :id="atributosform.idd"
-                                        class="mt-1 block w-full"
-                                        :options="props.losSelect?.proveedor_habitual || []"
-                                        label="nombre"
-                                        :reduce="(item: any) => item.id"
-                                        v-model="form[atributosform.idd]"
-                                        :placeholder="atributosform.label"
-                                    />
-                                    <div v-else
-                                        class="mt-1 flex items-start gap-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-3 py-2">
-                                        <ExclamationTriangleIcon class="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                                        <p class="text-xs text-amber-700 dark:text-amber-300">
-                                            No hay proveedores registrados. Registre al menos un proveedor antes de crear materiales.
+                        <div class="space-y-6">
+                            <div>
+                                <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">
+                                    Identificación y códigos
+                                </h4>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+                                    <div v-if="!esHijo">
+                                        <InputLabel for="codigo_categoria" :value="etiquetaCampo('codigo_categoria')" />
+                                        <v-select v-if="!codigoEsOtro('codigo_categoria')" id="codigo_categoria"
+                                            class="mt-1 block w-full"
+                                            :options="opcionesCodigo('codigo_categoria')"
+                                            label="etiqueta"
+                                            :reduce="(opcion: any) => opcion.valor"
+                                            :model-value="normalizarFragmentoCodigo(form.codigo_categoria) || null"
+                                            :reset-on-options-change="false"
+                                            placeholder="Elegir un código"
+                                            @update:model-value="(opcion: any) => elegirCodigo('codigo_categoria', opcion)" />
+                                        <div v-else class="mt-1 flex items-start gap-2">
+                                            <TextInput id="codigo_categoria" type="text"
+                                                class="block w-full uppercase tracking-widest"
+                                                v-model="form.codigo_categoria" :maxlength="3"
+                                                placeholder="TEX"
+                                                @blur="form.codigo_categoria = normalizarFragmentoCodigo(form.codigo_categoria)"
+                                                :error="form.errors.codigo_categoria" />
+                                            <button type="button" @click="dejarDeEscribirCodigo('codigo_categoria')"
+                                                class="shrink-0 rounded-md border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-medium text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800">
+                                                Elegir de la lista
+                                            </button>
+                                        </div>
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Se elige del diccionario y su categoría viene con él (COM — Componentes). Con «Otro» se escribe un código nuevo, de hasta 3 letras.
                                         </p>
+                                        <InputError class="mt-2" :message="form.errors.codigo_categoria" />
                                     </div>
-                                    <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
+
+                                    <div v-if="!esHijo">
+                                        <InputLabel for="categoria" :value="etiquetaCampo('categoria')" />
+                                        <TextInput v-if="codigoEsOtro('codigo_categoria')"
+                                            id="categoria" type="text" class="mt-1 block w-full"
+                                            v-model="form.categoria" placeholder="Nombre de la categoría nueva"
+                                            :error="form.errors.categoria" />
+                                        <v-select v-else-if="props.losSelect?.categoria?.length"
+                                            id="categoria"
+                                            class="mt-1 block w-full"
+                                            :options="props.losSelect.categoria"
+                                            label="nombre"
+                                            :reduce="(item: any) => item.nombre"
+                                            v-model="form.categoria"
+                                            placeholder="categoria" />
+                                        <p v-else class="mt-1 text-xs text-red-500 dark:text-red-400">
+                                            Falta configurar la subcategoria: categoria
+                                        </p>
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Están todas las categorías con materiales, más lo parametrizado. Al elegir el código de categoría su nombre viene solo, y al escribir «Otro» se escribe el nombre acá.
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.categoria" />
+                                    </div>
+
+                                    <div v-if="!esHijo">
+                                        <InputLabel for="codigo_base" :value="etiquetaCampo('codigo_base')" />
+                                        <v-select v-if="!codigoEsOtro('codigo_base')" id="codigo_base"
+                                            class="mt-1 block w-full"
+                                            :options="opcionesCodigo('codigo_base')"
+                                            label="etiqueta"
+                                            :reduce="(opcion: any) => opcion.valor"
+                                            :model-value="normalizarFragmentoCodigo(form.codigo_base) || null"
+                                            :reset-on-options-change="false"
+                                            placeholder="Elegir un código"
+                                            @update:model-value="(opcion: any) => elegirCodigo('codigo_base', opcion)" />
+                                        <div v-else class="mt-1 flex items-start gap-2">
+                                            <TextInput id="codigo_base" type="text"
+                                                class="block w-full uppercase tracking-widest"
+                                                v-model="form.codigo_base" :maxlength="3"
+                                                placeholder="LFI"
+                                                @blur="form.codigo_base = normalizarFragmentoCodigo(form.codigo_base)"
+                                                :error="form.errors.codigo_base" />
+                                            <button type="button" @click="dejarDeEscribirCodigo('codigo_base')"
+                                                class="shrink-0 rounded-md border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-medium text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800">
+                                                Elegir de la lista
+                                            </button>
+                                        </div>
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Se elige del diccionario y su nombre base viene con él (LFI — Lona Fidenza Lafayette). Con «Otro» se escribe un código nuevo, de hasta 3 letras, y al lado su nombre.
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.codigo_base" />
+                                    </div>
+
+                                    <div>
+                                        <InputLabel for="nombre_base" :value="etiquetaCampo('nombre_base')" />
+                                        <TextInput id="nombre_base" type="text" class="mt-1 block w-full"
+                                            v-model="form.nombre_base" placeholder="Badana ele"
+                                            :error="form.errors.nombre_base" />
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Se digita: cada material lleva este nombre más su color
+                                            <span v-if="materialesPorCrear[0]?.nombre" class="font-medium text-gray-700 dark:text-gray-300">
+                                                («{{ materialesPorCrear[0].nombre }}»)
+                                            </span>. Al elegir una base ya viene escrito el de la familia; cámbialo si los hijos se llaman distinto.
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.nombre_base" />
+                                    </div>
+
+                                    <div>
+                                        <InputLabel for="codigo_material" :value="etiquetaCampo('codigo_material')" />
+                                        <TextInput id="codigo_material"
+                                            class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60 font-mono font-medium"
+                                            :model-value="codigosPorCrear.join(', ')" disabled
+                                            :placeholder="esHijo ? 'Se arma con el código de la base' : 'Se genera automáticamente'" />
+                                        <p v-if="esHijo" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Cada talla con su color sale como un material propio de
+                                            {{ baseElegida?.codigo_material ?? 'la base' }}. Si no eliges ninguno, se crea un solo hijo sin variante.
+                                        </p>
+                                        <p v-else-if="codigosPorCrear.length > 1" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Se crearán {{ codigosPorCrear.length }} materiales sin base, uno por talla con su color:
+                                            <span v-for="material in materialesPorCrear" :key="material.codigo"
+                                                class="mt-1 mr-1 inline-block rounded bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 font-mono">
+                                                {{ material.codigo }} · {{ material.nombre }}
+                                            </span>
+                                            La existencia del formulario queda en
+                                            <span class="font-mono">{{ codigosPorCrear[0] }}</span> y los demás arrancan en cero; el precio se anota en todos.
+                                        </p>
+                                        <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Se forma con el código de la categoría y el código base, más el siguiente número libre de esa combinación (TEX-LFI-004). El código no dice qué rol tiene el material: eso lo define la selección de arriba. Ningún número puede ser 0.
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.codigo_material" />
+                                    </div>
+
+                                    <div>
+                                        <InputLabel for="nombre_material" value="Nombre del material" />
+                                        <TextInput id="nombre_material"
+                                            class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60"
+                                            :model-value="nombreMaterialAutomatico" disabled
+                                            placeholder="Se arma con el nombre base y el color" />
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Es el nombre base más el color de cada material, con los espacios de sobra quitados: «Badana ele» con Rojo y Azul da «Badana ele Rojo» y «Badana ele Azul». Acá se ve el primero; el servidor escribe el de cada fila al guardar.
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.nombre_material" />
+                                    </div>
                                 </div>
+                            </div>
 
-                                <!-- selects desde parámetros (categoría: material) -->
-                                <div v-else-if="['unidad_inventario', 'categoria', 'variante_atributo_sugerido', 'modelo_diseno_acabado'].includes(atributosform.idd)">
-                                    <InputLabel :for="atributosform.label"
-                                        :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
+                            <div class="border-t border-gray-100 dark:border-gray-800 pt-5">
+                                <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">
+                                    Clasificación e inventario
+                                </h4>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+                                    <div v-if="!esHijo">
+                                        <InputLabel for="unidad_inventario" :value="etiquetaCampo('unidad_inventario')" />
+                                        <v-select v-if="props.losSelect?.unidad_inventario?.length"
+                                            id="unidad_inventario"
+                                            class="mt-1 block w-full"
+                                            :options="props.losSelect.unidad_inventario"
+                                            label="nombre"
+                                            :reduce="(item: any) => item.nombre"
+                                            v-model="form.unidad_inventario"
+                                            placeholder="unidad_inventario" />
+                                        <p v-else class="mt-1 text-xs text-red-500 dark:text-red-400">
+                                            Falta configurar la subcategoria: unidad_inventario
+                                        </p>
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Se carga desde parámetros (categoría: material).
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.unidad_inventario" />
+                                    </div>
 
-                                    <!-- Con un código de categoría nuevo no hay lista que sirva: se escribe. -->
-                                    <TextInput v-if="atributosform.idd === 'categoria' && codigoEsOtro('codigo_categoria')"
-                                        :id="atributosform.idd" type="text" class="mt-1 block w-full"
-                                        v-model="form.categoria" placeholder="Nombre de la categoría nueva"
-                                        :error="form.errors.categoria" />
+                                    <div v-if="!esBase">
+                                        <InputLabel for="existencia_actual" :value="etiquetaCampo('existencia_actual')" />
+                                        <TextInput id="existencia_actual" type="number" step="any" min="0"
+                                            class="mt-1 block w-full"
+                                            v-model="form.existencia_actual" required placeholder="0"
+                                            :error="form.errors.existencia_actual" />
+                                        <InputError class="mt-2" :message="form.errors.existencia_actual" />
+                                    </div>
 
-                                    <v-select v-else-if="props.losSelect?.[atributosform.idd]?.length"
-                                        :id="atributosform.idd"
-                                        class="mt-1 block w-full"
-                                        :options="props.losSelect[atributosform.idd]"
-                                        label="nombre"
-                                        :reduce="(item: any) => item.nombre"
-                                        v-model="form[atributosform.idd]"
-                                        :placeholder="atributosform.label"
-                                    />
-                                    <p class="mt-1 text-xs text-red-300 dark:text-red-400" v-else>Falta configurar la subcategoria: {{ atributosform.label }}</p>
-                                    <p v-if="atributosform.idd === 'categoria'" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        Están todas las categorías con materiales, más lo parametrizado. Al elegir el
-                                        código de categoría su nombre viene solo, y al escribir «Otro» se escribe el
-                                        nombre acá.
-                                    </p>
-                                    <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        Se carga desde parámetros (categoría: material).
-                                    </p>
-                                    <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
+                                    <div v-if="!esBase">
+                                        <InputLabel for="modelo_diseno_acabado" :value="etiquetaCampo('modelo_diseno_acabado')" />
+                                        <v-select v-if="props.losSelect?.modelo_diseno_acabado?.length"
+                                            id="modelo_diseno_acabado"
+                                            class="mt-1 block w-full"
+                                            :options="props.losSelect.modelo_diseno_acabado"
+                                            label="nombre"
+                                            :reduce="(item: any) => item.nombre"
+                                            v-model="form.modelo_diseno_acabado"
+                                            placeholder="modelo_diseno_acabado" />
+                                        <p v-else class="mt-1 text-xs text-red-500 dark:text-red-400">
+                                            Falta configurar la subcategoria: modelo_diseno_acabado
+                                        </p>
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            Se carga desde parámetros (categoría: material).
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.modelo_diseno_acabado" />
+                                    </div>
+
+                                    <div v-if="!esBase">
+                                        <InputLabel for="proveedor_habitual" :value="etiquetaCampo('proveedor_habitual')" />
+                                        <v-select v-if="hayProveedores"
+                                            id="proveedor_habitual"
+                                            class="mt-1 block w-full"
+                                            :options="props.losSelect?.proveedor_habitual || []"
+                                            label="nombre"
+                                            :reduce="(item: any) => item.id"
+                                            v-model="form.proveedor_habitual"
+                                            placeholder="proveedor_habitual" />
+                                        <div v-else
+                                            class="mt-1 flex items-start gap-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-3 py-2">
+                                            <ExclamationTriangleIcon class="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                                            <p class="text-xs text-amber-700 dark:text-amber-300">
+                                                No hay proveedores registrados. Registre al menos un proveedor antes de crear materiales.
+                                            </p>
+                                        </div>
+                                        <InputError class="mt-2" :message="form.errors.proveedor_habitual" />
+                                    </div>
+
+                                    <div class="md:col-span-2">
+                                        <InputLabel for="observaciones" :value="etiquetaCampo('observaciones')" />
+                                        <TextInput id="observaciones" type="text" class="mt-1 block w-full"
+                                            v-model="form.observaciones" placeholder="Observaciones"
+                                            :error="form.errors.observaciones" />
+                                        <InputError class="mt-2" :message="form.errors.observaciones" />
+                                    </div>
                                 </div>
+                            </div>
 
-                                <div v-else-if="atributosform.type === 'foreign'" id="SelectVue">
-                                    <label name="labelSelectVue"> {{ atributosform.label }} </label>
-                                    <v-select :options="props.losSelect[0]" v-model="form[atributosform.idd]"
-                                        :reduce="element => element.value" label="name"></v-select>
-                                    <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
-                                </div>
+                            <div v-if="!esBase" class="border-t border-gray-100 dark:border-gray-800 pt-5">
+                                <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">
+                                    Variantes
+                                </h4>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+                                    <div>
+                                        <InputLabel for="color" :value="etiquetaCampo('color')" />
+                                        <SelectorColores id="color" v-model="form.color"
+                                            :opciones="props.losSelect?.color ?? []" />
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            {{ ayudaVariante('color') }}
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.color" />
+                                    </div>
 
-                                <!-- tiempo -->
-                                <div v-else-if="atributosform.type === 'time'" id="SelectVue">
-                                    <InputLabel :for="atributosform.label"
-                                        :value="lang().t('app.label')[atributosform.label]" />
-                                    <TextInput :id="atributosform.idd" :type="atributosform.type" class="mt-1 block w-full"
-                                        v-model="form[atributosform.idd]" required :placeholder="atributosform.label"
-                                        :error="form.errors[atributosform.idd]" step="3600" />
-                                    <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
+                                    <div>
+                                        <InputLabel for="talla_tamano" :value="etiquetaCampo('talla_tamano')" />
+                                        <SelectorTallas id="talla_tamano" v-model="form.talla_tamano"
+                                            :opciones="props.losSelect?.talla_tamano ?? []" />
+                                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            {{ ayudaVariante('talla_tamano') }}
+                                        </p>
+                                        <p v-if="form.talla_tamano"
+                                            class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            «Maneja talla» queda en
+                                            <span :class="form.maneja_talla
+                                                ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                                                : 'text-gray-400 dark:text-gray-500'">{{ form.maneja_talla ? 'sí' : 'no' }}</span>
+                                            : se activa solo al marcar una talla y no se puede tocar.
+                                        </p>
+                                        <InputError class="mt-2" :message="form.errors.talla_tamano" />
+                                    </div>
                                 </div>
-
-                                <!-- variantes: hijo = un material por valor, huérfano = un solo valor -->
-                                <div v-else-if="['color', 'talla_tamano'].includes(atributosform.idd)">
-                                    <InputLabel :for="atributosform.label"
-                                        :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
-                                    <TextInput :id="atributosform.idd" :type="atributosform.type" class="mt-1 block w-full"
-                                        v-model="form[atributosform.idd]" :placeholder="esHijo ? 'S, M, L' : 'S'"
-                                        :error="form.errors[atributosform.idd]" />
-                                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        {{ ayudaVariante(atributosform.idd) }}
-                                    </p>
-                                    <p v-if="atributosform.idd === 'talla_tamano'" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        «Maneja talla» queda en
-                                        <span :class="form.maneja_talla
-                                            ? 'font-medium text-emerald-600 dark:text-emerald-400'
-                                            : 'text-gray-400 dark:text-gray-500'">{{ form.maneja_talla ? 'sí' : 'no' }}</span>
-                                        : se activa solo al escribir la talla y no se puede tocar.
-                                    </p>
-                                    <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
-                                </div>
-
-                                <!-- normal -->
-                                <div v-else>
-                                    <InputLabel :for="atributosform.label"
-                                        :value="lang().t('app.label')[atributosform.label]" />
-                                    <TextInput :id="atributosform.idd" :type="atributosform.type" class="mt-1 block w-full"
-                                        v-model="form[atributosform.idd]" :required="atributosform.idd !== 'observaciones'" :placeholder="atributosform.label"
-                                        :error="form.errors[atributosform.idd]" />
-                                    <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
-                                </div>
-                            </template>
+                            </div>
                         </div>
                     </div>
 
                     <!-- Atributos del material (una sola columna, toggles grandes) -->
-                    <div v-if="camposBooleanosVisibles.length">
+                    <div v-if="camposBooleanos.length">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mb-1">
                             <SwatchIcon class="w-4 h-4 text-gray-400 dark:text-gray-500" />
                             Atributos del material
@@ -867,7 +967,7 @@ watchEffect(() => {
                             Activa los atributos que aplican a este material.
                         </p>
                         <div class="space-y-2 max-w-2xl">
-                            <div v-for="atributosform in camposBooleanosVisibles" :key="atributosform.idd"
+                            <div v-for="atributosform in camposBooleanos" :key="atributosform.idd"
                                 role="switch" tabindex="0"
                                 :aria-checked="toggleActivo(atributosform.idd, form[atributosform.idd])"
                                 @click="toggleBoolean(atributosform.idd)"
@@ -894,7 +994,7 @@ watchEffect(() => {
                         </div>
                     </div>
 
-                    <!-- Ficha técnica del material procesado (la base la hereda a sus hijos) -->
+                    <!-- Ficha técnica del material procesado -->
                     <div v-if="esMaterialProcesado && !esHijo">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mb-1">
                             <SwatchIcon class="w-4 h-4 text-gray-400 dark:text-gray-500" />
@@ -902,10 +1002,40 @@ watchEffect(() => {
                         </h3>
                         <p class="text-xs text-gray-400 dark:text-gray-500 mb-3 pl-6">
                             Define los materiales y consumos necesarios para fabricar una unidad de este material procesado.
+                            <template v-if="!esBase && codigosPorCrear.length > 1">
+                                La misma receta cubre a los {{ codigosPorCrear.length }} materiales: del formulario sale una
+                                sola ficha con varios objetivos.
+                            </template>
                         </p>
                         <EditorMateriales v-model="form.materiales" :opciones="props.losSelect" :errors="form.errors" />
                         <InputError class="mt-2" :message="form.errors.materiales" />
                         <InputError class="mt-2" :message="form.errors.materiales_procesados" />
+                    </div>
+
+                    <!-- Un hijo procesado no lleva receta propia: gasta la de su base -->
+                    <div v-if="esMaterialProcesado && esHijo">
+                        <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mb-1">
+                            <SwatchIcon class="w-4 h-4 text-gray-400 dark:text-gray-500" />
+                            Ficha técnica
+                        </h3>
+                        <div
+                            class="rounded-xl border px-4 py-3 max-w-2xl"
+                            :class="baseElegida?.tiene_ficha
+                                ? 'border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-900/20'
+                                : 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20'">
+                            <p class="text-sm font-medium text-gray-800 dark:text-gray-200">
+                                La receta de este hijo es la de su base
+                                <span class="font-mono">{{ baseElegida?.codigo_material ?? '' }}</span>
+                            </p>
+                            <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                                Marcarlo como procesado alcanza para que una OP lo produzca y le suba la existencia en su
+                                talla. Los materiales y consumos se anotan una sola vez en la familia.
+                            </p>
+                            <p v-if="!baseElegida?.tiene_ficha" class="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+                                {{ baseElegida ? `La base ${baseElegida.codigo_material} todavía no tiene ficha: anótela allí antes de registrar la OP.` : 'Elige la base para saber dónde va su receta.' }}
+                            </p>
+                        </div>
+                        <InputError class="mt-2" :message="form.errors.material_procesado" />
                     </div>
 
                     <!-- Precio de última compra -->
@@ -919,7 +1049,9 @@ watchEffect(() => {
                         <p class="text-xs text-gray-500 dark:text-gray-400 mb-4 pl-6">
                             {{ esHijo
                                 ? 'Obligatorio. Se anota como el precio de cada material que se cree.'
-                                : 'Este campo es obligatorio. Registre el precio de la última compra del material.' }}
+                                : (codigosPorCrear.length > 1
+                                    ? 'Obligatorio. Es el precio de última compra de cada uno de los materiales que se creen.'
+                                    : 'Este campo es obligatorio. Registre el precio de la última compra del material.') }}
                         </p>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
                             <div>
@@ -956,10 +1088,11 @@ watchEffect(() => {
                     <div v-else
                         class="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-900/20 px-4 py-3">
                         <p class="text-sm font-medium text-gray-800 dark:text-gray-200">
-                            Una base no registra precio ni fecha de compra
+                            Una base no se compra: su precio lo anota su familia
                         </p>
                         <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                            Su precio es el promedio de los precios de sus similares de la misma categoría y nombre base.
+                            Comprar a cualquiera de sus hijos escribe el mismo precio en la base y en todos los
+                            hermanos. Si la base todavía no tiene hijos, queda sin precio hasta la primera compra.
                         </p>
                     </div>
                 </div>
@@ -985,15 +1118,3 @@ watchEffect(() => {
         </Modal>
     </section>
 </template>
-
-<style>
-[name="labelSelectVue"],
-.muted {
-    color: #1b416699;
-}
-
-[name="labelSelectVue"] {
-    /* font-size: 22px; */
-    font-weight: 600;
-}
-</style>

@@ -114,14 +114,23 @@ class Material extends Model
     }
 
     /**
-     * El nombre que muestra el listado: el nombre base con el color que distingue a
-     * este material (Lona Florentina Verde). Se arma en saving para que sea
-     * automático en cualquier ruta de escritura, y coincide con lo que ya venía
-     * trayendo el Excel de materiales.
+     * El nombre que muestra el listado: el nombre base con el color y la talla que
+     * distinguen a este material (Lona Florentina Verde, Badana ele Rojo 41). Se arma
+     * en saving para que sea automático en cualquier ruta de escritura, y coincide con
+     * lo que ya venía trayendo el Excel de materiales.
+     *
+     * La talla no entra cuando no distingue nada («Única», «No aplica»): un material
+     * sin talla ya se llama igual que su familia.
      */
-    public static function formarNombreMaterial(?string $nombreBase, ?string $color): string
+    public static function formarNombreMaterial(?string $nombreBase, ?string $color, ?string $talla = null): string
     {
-        return self::compactar((string) $nombreBase . ' ' . (string) $color);
+        $talla = trim((string) $talla);
+
+        if (in_array(mb_strtolower($talla), ['no aplica', 'unica', 'única'], true)) {
+            $talla = '';
+        }
+
+        return self::compactar((string) $nombreBase . ' ' . (string) $color . ' ' . $talla);
     }
 
     /** Espacios de sobra fuera: el Excel venía con el nombre y el color separados por dos. */
@@ -139,7 +148,7 @@ class Material extends Model
      */
     protected function aplicarNombreMaterial(): void
     {
-        $automatico = self::formarNombreMaterial($this->nombre_base, $this->color);
+        $automatico = self::formarNombreMaterial($this->nombre_base, $this->color, $this->talla_tamano);
         $entrante = trim((string) $this->getAttribute('nombre_material'));
 
         if ($automatico === '') {
@@ -149,6 +158,7 @@ class Material extends Model
         $anterior = self::formarNombreMaterial(
             (string) $this->getOriginal('nombre_base'),
             (string) $this->getOriginal('color'),
+            (string) $this->getOriginal('talla_tamano'),
         );
 
         if ($entrante !== '' && !in_array(self::compactar($entrante), [self::compactar($automatico), self::compactar($anterior)], true)) {
@@ -452,6 +462,51 @@ class Material extends Model
         return static::query()->where('generico', true)->where('codigo_material', $familia)->first();
     }
 
+    /**
+     * Los materiales que compran al mismo precio que este: la base y todos sus
+     * hijos. Son el mismo artículo en otra presentación (una talla o un color
+     * distinto), así que el precio de la compra es de la familia, no del concreto.
+     * Un huérfano —sin base marcada sobre su prefijo— es su propia familia.
+     *
+     * @return list<int>
+     */
+    public function familiaDePrecio(): array
+    {
+        $miembros = self::miembrosDeFamilia(self::familiaDeCodigo($this->codigo_material));
+
+        if (!in_array((int) $this->id, $miembros, true)) {
+            $miembros[] = (int) $this->id;
+        }
+
+        return $miembros;
+    }
+
+    /**
+     * Base + hijos concretos de un prefijo de código. Devuelve vacío cuando el
+     * prefijo no tiene ninguna base marcada: sin base arriba no hay familia, sino
+     * huérfanos que cada uno paga lo suyo.
+     *
+     * @return list<int>
+     */
+    public static function miembrosDeFamilia(?string $familia): array
+    {
+        if ($familia === null || $familia === '') {
+            return [];
+        }
+
+        $miembros = static::query()
+            ->where(fn ($consulta) => $consulta
+                ->where('codigo_material', $familia)
+                ->orWhere('codigo_material', 'like', $familia . '-%'))
+            ->get(['id', 'generico']);
+
+        if (!$miembros->contains(fn (self $material): bool => (bool) $material->generico)) {
+            return [];
+        }
+
+        return $miembros->map(fn (self $material): int => (int) $material->id)->values()->all();
+    }
+
     public function movimientos(): HasMany
     {
         return $this->hasMany(MaterialMovimiento::class, 'material_id');
@@ -621,6 +676,104 @@ class Material extends Model
         return $this->belongsToMany(FichaTecnica::class, 'ficha_tecnica_material', 'material_id', 'ficha_tecnica_id')->withTimestamps();
     }
 
+    /**
+     * La ficha con la que se fabrica este material: la suya y, si es hijo de una
+     * base y no tiene ninguna, la de esa base. La receta de una familia se escribe
+     * una sola vez en el padre; el hijo aporta la talla con la que se gasta.
+     */
+    public function fichaAplicable(): ?FichaTecnica
+    {
+        return self::fichasAplicables([$this])[(int) $this->id] ?? null;
+    }
+
+    /**
+     * Fichas aplicables de varios materiales de una vez: cada relación propia vale
+     * la que ya está cargada y las fichas de las bases se buscan en una sola
+     * consulta, para que el listado de Materiales no pregunte por cada hijo.
+     *
+     * @param  iterable<int, Material>  $materiales
+     * @return array<int, FichaTecnica> material_id => ficha
+     */
+    public static function fichasAplicables(iterable $materiales): array
+    {
+        $fichas = [];
+        $familiasPorId = [];
+
+        foreach ($materiales as $material) {
+            $propia = $material->fichaTecnica->first();
+
+            if ($propia !== null) {
+                $fichas[(int) $material->id] = $propia;
+                continue;
+            }
+
+            $familia = self::familiaDeCodigo($material->codigo_material);
+
+            if (!$material->generico && $familia !== null
+                && $familia !== self::normalizarCodigo($material->codigo_material)) {
+                $familiasPorId[(int) $material->id] = $familia;
+            }
+        }
+
+        if ($familiasPorId === []) {
+            return $fichas;
+        }
+
+        // La ficha heredada tiene que venir con sus líneas y sus materiales: es lo
+        // que después leen la OP, los costos y la recepción.
+        $fichaPorFamilia = static::query()
+            ->where('generico', true)
+            ->whereIn('codigo_material', array_unique(array_values($familiasPorId)))
+            ->with('fichaTecnica.materiales.material')
+            ->get(['id', 'codigo_material'])
+            ->mapWithKeys(fn (Material $base) => [
+                $base->codigo_material => $base->fichaTecnica->first(),
+            ]);
+
+        foreach ($familiasPorId as $materialId => $familia) {
+            $ficha = $fichaPorFamilia->get($familia);
+
+            if ($ficha !== null) {
+                $fichas[$materialId] = $ficha;
+            }
+        }
+
+        return $fichas;
+    }
+
+    /**
+     * Materiales de la lista que se pueden producir en una OP: marcados como
+     * procesados y con receta propia o heredada de su base. Sin ficha no hay kit
+     * que generar, así que la orden no sabría qué gasta ni cuánto cuesta.
+     *
+     * @param  iterable<int, int>  $materialIds
+     * @return list<int>
+     */
+    public static function idsProducibles(iterable $materialIds): array
+    {
+        $ids = [];
+
+        foreach ($materialIds as $materialId) {
+            $materialId = (int) $materialId;
+
+            if ($materialId > 0) {
+                $ids[$materialId] = true;
+            }
+        }
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $materiales = static::query()
+            ->whereIn('id', array_keys($ids))
+            ->where('material_procesado', true)
+            ->with('fichaTecnica')
+            ->get(['id', 'codigo_material', 'generico']);
+
+        return array_map('intval', array_keys(static::fichasAplicables($materiales)));
+    }
+
     /** OPs que producen este material procesado. */
     public function ordenesProduccion(): BelongsToMany
     {
@@ -667,6 +820,65 @@ class Material extends Model
         }
 
         return round((float) $this->prices()->avg('precio'), 2);
+    }
+
+    /**
+     * El cambio de precio más reciente del grupo que compra junto: si este
+     * material no tiene el suyo, lo aporta uno de sus hermanos.
+     */
+    public function ultimoPrecioDeFamilia(): ?MaterialPrice
+    {
+        return MaterialPrice::query()
+            ->whereIn('material_id', $this->familiaDePrecio())
+            ->orderByDesc('fecha')
+            ->orderByDesc('id')
+            ->first();
+    }
+
+    /**
+     * Anota un precio en todo el grupo que compra junto (ver
+     * {@see familiaDePrecio()}): la base y sus hijos quedan con el mismo último
+     * precio, así que cualquier talla o color de la familia cuesta lo que se pagó
+     * por ella. Si la fecha ya tenía precio anotado, se reemplaza en vez de
+     * duplicar la fila, igual que hace el Excel de materiales.
+     *
+     * @return list<int> Los materiales que quedaron con ese precio.
+     */
+    public function registrarPrecioEnFamilia(float $precio, ?string $fecha = null): array
+    {
+        $precio = round($precio, 2);
+
+        if ($precio <= 0) {
+            return [];
+        }
+
+        $fecha = $fecha ?: now()->toDateString();
+
+        $familia = $this->familiaDePrecio();
+
+        // Los precios ya anotados ese día, para reemplazarlos en vez de duplicar.
+        $delDia = MaterialPrice::query()
+            ->whereIn('material_id', $familia)
+            ->whereDate('fecha', $fecha)
+            ->orderBy('id')
+            ->get(['id', 'material_id', 'precio'])
+            ->keyBy('material_id');
+
+        foreach ($familia as $materialId) {
+            $existente = $delDia->get($materialId);
+
+            if ($existente) {
+                $existente->update(['precio' => $precio]);
+            } else {
+                MaterialPrice::create([
+                    'material_id' => $materialId,
+                    'precio' => $precio,
+                    'fecha' => $fecha,
+                ]);
+            }
+        }
+
+        return $familia;
     }
 
     protected static array $booleanFields = [

@@ -71,39 +71,18 @@ const alEnterEnMaterial = (index: number) => {
 const materialDe = (fila: any) =>
     (props.opciones?.materiales || []).find((material: any) => String(material.id) === String(fila.material_componente_id));
 
-// La ficha se anota en las bases y en los huérfanos: el select oculta solo a
-// los hijos de una base. Una fila antigua que apunte a un hijo conserva su
-// opción para que el nombre siga visible al editar.
-const esAnotable = (material: any) => !material.base_id;
-
+// Las líneas admiten los tres roles: una base (cada talla gasta su hijo), un
+// hijo concreto o un huérfano. Por eso el select muestra todo el catálogo.
 const opcionesVisibles = computed<any[]>(() =>
-    (props.opciones?.materiales || [])
-        .filter(esAnotable)
-        .map((material: any) => ({
-            ...material,
-            nombre_con_variants: material.variants?.length
-                ? `${material.name} · ${material.variants.join(', ')}`
-                : material.name,
-        })),
+    (props.opciones?.materiales || []).map((material: any) => ({
+        ...material,
+        nombre_con_variants: material.variants?.length
+            ? `${material.name} · ${material.variants.join(', ')}`
+            : material.name,
+    })),
 );
 
-const opcionesDeFila = (fila: any): any[] => {
-    const seleccion = (props.opciones?.materiales || []).find(
-        (material: any) => String(material.id) === String(fila.material_componente_id),
-    );
-    if (!seleccion || esAnotable(seleccion)) {
-        return opcionesVisibles.value;
-    }
-    return [
-        {
-            ...seleccion,
-            nombre_con_variants: seleccion.variants?.length
-                ? `${seleccion.name} · ${seleccion.variants.join(', ')}`
-                : seleccion.name,
-        },
-        ...opcionesVisibles.value,
-    ];
-};
+const opcionesDeFila = (): any[] => opcionesVisibles.value;
 
 /** Quita tildes y pasa a minúsculas, para buscar "lfl" o "Florentina" igual. */
 const normalizarBusqueda = (texto: string): string =>
@@ -189,7 +168,7 @@ const errorDe = (index: number, campo: string) => props.errors?.[`materiales.${i
                         <td class="px-3 py-2 col-span-2">
                             <v-select
                                 :ref="(el: any) => (selectsDeFila[index] = el)"
-                                :options="opcionesDeFila(fila)"
+                                :options="opcionesDeFila()"
                                 label="nombre_con_variants"
                                 :reduce="(item: any) => item.id"
                                 v-model="fila.material_componente_id"

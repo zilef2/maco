@@ -6,10 +6,12 @@ import PrimaryButton from '@/components/PrimaryButton.vue';
 import SecondaryButton from '@/components/SecondaryButton.vue';
 import TextInput from '@/components/TextInput.vue';
 import EditorMateriales from '@/pages/FichaTecnicaMateriales/EditorMateriales.vue';
+import SelectorColores from '@/pages/Material/SelectorColores.vue';
+import SelectorTallas from '@/pages/Material/SelectorTallas.vue';
 import { formatdinero } from '@/global.ts';
 import { ClipboardDocumentListIcon, ExclamationTriangleIcon, SwatchIcon } from '@heroicons/vue/24/solid';
 import { useForm } from '@inertiajs/vue3';
-import { normalizarFragmentoCodigo } from '@/lib/utils';
+import { dividirLista as trozos, normalizarFragmentoCodigo } from '@/lib/utils';
 import { computed, reactive, watch, watchEffect } from 'vue';
 import '@vuepic/vue-datepicker/dist/main.css'
 import vSelect from "vue-select";
@@ -70,7 +72,7 @@ const ROLES: Array<{ value: RolMaterial; label: string; descripcion: string }> =
     {
         value: 'base',
         label: 'Material base',
-        descripcion: 'Representa a toda la familia. No lleva color, talla, existencia ni precio propios: la ficha técnica se anota aquí y su precio sale del promedio de sus hijos.',
+        descripcion: 'Representa a toda la familia. No lleva color, talla ni existencia propios: la ficha técnica se anota aquí y su precio es el de la familia.',
     },
     {
         value: 'hijo',
@@ -84,9 +86,8 @@ const ROLES: Array<{ value: RolMaterial; label: string; descripcion: string }> =
     },
 ];
 
-// Una base no tiene datos propios de variante ni de compra: se ocultan y no se
-// envían, para no pisar lo que ya tiene guardado. Su precio lo aporta el
-// promedio de sus similares.
+// Una base no tiene datos propios de variante ni de existencia: se ocultan y no se
+// envían, para no pisar lo que ya tiene guardado. Su precio lo anota la familia.
 const camposOmitidosPorBase = [
     'existencia_actual',
     'modelo_diseno_acabado',
@@ -96,8 +97,11 @@ const camposOmitidosPorBase = [
     'proveedor_habitual',
 ];
 
-/** Lo que el hijo toma de su base y por eso no se edita en su ficha. */
-const camposDeLaBase = ['categoria', 'codigo_categoria', 'nombre_base', 'codigo_base', 'unidad_inventario'];
+/**
+ * Lo que el hijo toma de su base y por eso no se edita en su ficha. El nombre base no
+ * está acá: él formó el nombre de este material, así que se puede corregir.
+ */
+const camposDeLaBase = ['categoria', 'codigo_categoria', 'codigo_base', 'unidad_inventario'];
 
 const esBase = computed(() => form.rol === 'base');
 const esHijo = computed(() => form.rol === 'hijo');
@@ -110,10 +114,6 @@ const camposOcultos = computed(() => [
 /** `estado` se cambia desde el encabezado, siempre a la vista. */
 const camposVisibles = computed(() => camposNormales.filter(
     (campo) => !camposOcultos.value.includes(campo.idd) && campo.idd !== 'estado',
-));
-
-const camposBooleanosVisibles = computed(() => camposBooleanos.filter(
-    (campo) => !(esHijo.value && campo.idd === 'material_procesado'),
 ));
 
 const esMaterialProcesado = computed(() => Number(form.material_procesado) === 1);
@@ -235,24 +235,8 @@ const dejarDeEscribirCodigo = (campo: string) => {
     form[campo] = codigosConocidos(campo).some((codigo: any) => codigo.valor === valor) ? valor : '';
 };
 
-/** «S, M» en una celda de variante son dos valores, no uno (y «S, S» es uno solo). */
-const trozos = (texto: any): string[] => {
-    const vistos = new Set<string>();
-
-    return String(texto ?? '')
-        .split(/[,;]/)
-        .map((trozo) => trozo.trim())
-        .filter((trozo) => {
-            const clave = trozo.toLowerCase();
-            if (trozo === '' || vistos.has(clave)) return false;
-            vistos.add(clave);
-
-            return true;
-        });
-};
-
 /**
- * «Maneja talla» no se digita: es consecuencia de escribir la talla, igual que
+ * «Maneja talla» no se digita: es consecuencia de marcar la talla, igual que
  * lo decide el servidor al crear los hijos de una base.
  */
 const sincronizarManejaTalla = (): void => {
@@ -262,31 +246,65 @@ const sincronizarManejaTalla = (): void => {
 watch(() => form.talla_tamano, sincronizarManejaTalla);
 
 /**
- * El nombre del material tampoco se digita: es el nombre base con su color, el
- * mismo que arma el servidor y el que muestra el listado.
+ * Las tallas que no distinguen a un material no entran en su nombre: «Badana ele
+ * Rojo Única» es lo mismo que «Badana ele Rojo».
  */
-const nombreMaterialAutomatico = computed(() =>
-    `${form.nombre_base ?? ''} ${form.color ?? ''}`.replace(/\s+/g, ' ').trim()
-);
+const SIN_TALLA_EN_NOMBRE = ['no aplica', 'unica', 'única'];
 
-const sincronizarNombreMaterial = (): void => {
-    form.nombre_material = nombreMaterialAutomatico.value;
+/** Un material es una presentación: su color y su talla. */
+type Presentacion = { color: string; talla: string };
+
+/** Cada talla con cada color, en el orden en que el servidor los crea. */
+const combinaciones = (tallas: string[], colores: string[]): Presentacion[] =>
+    (colores.length ? colores : ['']).flatMap((color) =>
+        (tallas.length ? tallas : ['']).map((talla) => ({ color, talla }))
+    );
+
+/** Comparar sin distinguir mayúsculas, como hace el servidor. */
+const claveDe = (presentacion: Presentacion): string =>
+    `${presentacion.color.toLowerCase()}|${presentacion.talla.toLowerCase()}`;
+
+const nombreDe = ({ color, talla }: Presentacion): string => {
+    if (color && talla) return `El color ${color} en la talla ${talla}`;
+
+    return color ? `El color ${color}` : `La talla ${talla}`;
 };
 
-watch(nombreMaterialAutomatico, sincronizarNombreMaterial);
+/** El par del material abierto (un solo valor por campo, ya validado abajo). */
+const presentacionPropia = computed<Presentacion>(() => ({
+    color: trozos(form.color)[0] ?? '',
+    talla: trozos(form.talla_tamano)[0] ?? '',
+}));
 
-/** Cada valor escrito en «Agregar variantes», sin filtrar: el servidor crea uno. */
-const valoresNuevos = computed<Array<{ tipo: string; nombre: string }>>(() => [
-    ...trozos(form.nuevas_tallas).map((nombre) => ({ tipo: 'talla', nombre })),
-    ...trozos(form.nuevos_colores).map((nombre) => ({ tipo: 'color', nombre })),
+/**
+ * El nombre automático de una presentación: nombre base, su color y su talla —la
+ * misma regla del modelo y la que muestra el listado—. Es la sugerencia del campo
+ * «Nombre del material», que arranca con el nombre guardado; el modelo recalcula el
+ * nombre solo mientras sea el automático, así que un nombre comercial escrito a mano
+ * no se pierde por editar otro campo.
+ */
+const nombreDePresentacion = (presentacion: Presentacion): string => {
+    const talla = SIN_TALLA_EN_NOMBRE.includes(presentacion.talla.toLowerCase()) ? '' : presentacion.talla;
+
+    return `${form.nombre_base ?? ''} ${presentacion.color} ${talla}`.replace(/\s+/g, ' ').trim();
+};
+
+const nombreMaterialAutomatico = computed(() => nombreDePresentacion(presentacionPropia.value));
+
+/**
+ * Lo que crea «Agregar variantes»: cada talla nueva sale con el color del material
+ * y cada color nuevo con su talla, igual que en el servidor.
+ */
+const presentacionesNuevas = computed<Presentacion[]>(() => [
+    ...trozos(form.nuevas_tallas).map((talla) => ({ color: presentacionPropia.value.color, talla })),
+    ...trozos(form.nuevos_colores).map((color) => ({ color, talla: presentacionPropia.value.talla })),
 ]);
 
 /**
- * La talla y el color que ya gastan los demás hijos de la base. Si el material
- * abierto o los valores nuevos repiten uno, el listado queda con dos materiales
- * iguales de la misma familia.
+ * Los pares que ya gastan los demás hijos de la base. Si el material abierto o los
+ * valores nuevos repiten uno, el listado queda con dos materiales iguales.
  *
- * @returns clave «tipo|valor» → código del hermano que la tiene
+ * @returns clave «color|talla» → código del hermano que la tiene
  */
 const variantasTomadas = computed<Map<string, string>>(() => {
     const tomadas = new Map<string, string>();
@@ -295,19 +313,30 @@ const variantasTomadas = computed<Map<string, string>>(() => {
         .filter((hijo: any) => Number(hijo?.id) !== Number(props.Materiala?.id))
         .forEach((hijo: any) => {
             const codigo = String(hijo?.codigo_material ?? '');
-            trozos(hijo?.talla_tamano).forEach((valor) => tomadas.set('talla|' + valor.toLowerCase(), codigo));
-            trozos(hijo?.color).forEach((valor) => tomadas.set('color|' + valor.toLowerCase(), codigo));
+
+            combinaciones(trozos(hijo?.talla_tamano), trozos(hijo?.color)).forEach((presentacion) =>
+                tomadas.set(claveDe(presentacion), codigo)
+            );
         });
 
     return tomadas;
 });
+
+/** «COM-COR-002-41 (Negro·41)»: ver qué par está ocupado antes de escribir otro. */
+const presentacionDelHermano = (hijo: any): string => {
+    const pares = combinaciones(trozos(hijo?.talla_tamano), trozos(hijo?.color))
+        .filter((presentacion) => presentacion.color !== '' || presentacion.talla !== '')
+        .map((presentacion) => [presentacion.color, presentacion.talla].filter(Boolean).join('·'))
+        .join(' / ');
+
+    return `${hijo?.codigo_material ?? ''}${pares ? ` (${pares})` : ''}`;
+};
 
 /** Lo que el servidor rechazaría al guardar, avisado antes de enviar. */
 const conflictosVariantes = computed<string[]>(() => {
     if (esBase.value) return [];
 
     const conflictos: string[] = [];
-    const nombreDe = (tipo: string) => (tipo === 'color' ? 'El color' : 'La talla');
 
     // La ficha lleva un solo valor de cada uno, sea hijo o huérfano: para otra
     // presentación existe «Agregar variantes», que crea su propio material.
@@ -318,25 +347,24 @@ const conflictosVariantes = computed<string[]>(() => {
     });
 
     const anotadas = new Map<string, string>();
-    const registrar = (tipo: string, nombre: string, origen: string) => {
-        const clave = tipo + '|' + nombre.toLowerCase();
+    const registrar = (presentacion: Presentacion, origen: string) => {
+        const clave = claveDe(presentacion);
+        if (clave === '|') return;
+
         const dueña = variantasTomadas.value.get(clave);
 
         if (dueña) {
-            conflictos.push(`${nombreDe(tipo)} ${nombre} ya la tiene el material ${dueña}.`);
+            conflictos.push(`${nombreDe(presentacion)} ya lo tiene el material ${dueña}.`);
         } else if (anotadas.has(clave)) {
-            conflictos.push(`${nombreDe(tipo)} ${nombre} está repetida: ya aparece en ${anotadas.get(clave)}.`);
+            conflictos.push(`${nombreDe(presentacion)} se repite: ya lo trae ${anotadas.get(clave)}.`);
         }
 
         anotadas.set(clave, origen);
     };
 
-    if (esHijo.value) {
-        trozos(form.talla_tamano).forEach((nombre) => registrar('talla', nombre, 'Talla / tamaño'));
-        trozos(form.color).forEach((nombre) => registrar('color', nombre, 'Color'));
-    }
+    if (esHijo.value) registrar(presentacionPropia.value, 'este material');
 
-    valoresNuevos.value.forEach((valor) => registrar(valor.tipo, valor.nombre, 'Agregar variantes'));
+    presentacionesNuevas.value.forEach((presentacion) => registrar(presentacion, 'Agregar variantes'));
 
     return conflictos;
 });
@@ -386,10 +414,17 @@ const prefijoDeLosNuevos = computed(() => {
     return codigo.split('-').slice(0, 2).join('-');
 });
 
-/** Los códigos que van a tener los materiales nuevos, en el orden en que se crean. */
-const codigosNuevos = computed<string[]>(() => {
+/**
+ * Los códigos que van a tener los materiales nuevos, en el orden en que se crean, con
+ * el nombre que sale para cada uno: el servidor los deja vacíos y el modelo arma el
+ * automático, así que un color por material —nunca la lista entera.
+ */
+const nombresNuevos = computed<{ codigo: string; nombre: string }[]>(() => {
     const prefijo = prefijoDeLosNuevos.value;
-    if (esBase.value || !prefijo || !valoresNuevos.value.length) return [];
+    if (esBase.value || !prefijo || !presentacionesNuevas.value.length) return [];
+
+    const nombres = presentacionesNuevas.value.map((presentacion) =>
+        nombreDePresentacion(presentacion));
 
     if (esHijo.value) {
         let mayor = mayorConsecutivo(prefijo);
@@ -399,24 +434,24 @@ const codigosNuevos = computed<string[]>(() => {
         const propio = String(props.Materiala?.codigo_material ?? '').toUpperCase();
         if (!propio.startsWith(prefijo + '-')) ++mayor;
 
-        return valoresNuevos.value.map(() =>
-            `${prefijo}-${String(++mayor).padStart(2, '0')}`);
+        return nombres.map((nombre) =>
+            ({ codigo: `${prefijo}-${String(++mayor).padStart(2, '0')}`, nombre }));
     }
 
     let mayor = mayorNumeroDelPar(prefijo);
 
-    return valoresNuevos.value.map(() =>
-        `${prefijo}-${String(++mayor).padStart(3, '0')}`);
+    return nombres.map((nombre) =>
+        ({ codigo: `${prefijo}-${String(++mayor).padStart(3, '0')}`, nombre }));
 });
 
 /**
- * En la edición la ficha es un solo valor: las listas son para «Agregar variantes»,
- * que crea un material por cada uno.
+ * En la edición la ficha es un solo par: las listas son para «Agregar variantes»,
+ * que crea un material por cada talla o color nuevo con el par del material abierto.
  */
 const ayudaVariante = (campo: string): string => {
     const etiqueta = campo === 'color' ? 'color' : 'talla';
 
-    return `Un solo valor, sin comas. Para otra ${etiqueta} usa «Agregar variantes» más abajo: crea su propio material.`;
+    return `Un solo valor, sin comas. Para otra ${etiqueta} usa «Agregar variantes» más abajo: crea un material con su par.`;
 };
 
 const fichaBloqueada = computed(() => Boolean(props.Materiala?.ficha_bloqueada));
@@ -424,9 +459,11 @@ const fichaBloqueoDetalle = computed(() => props.Materiala?.ficha_bloqueo_detall
 
 // Histórico de precios del material (tabla material_prices): cada compra o
 // cambio de precio anota una fila. De ahí salen el «último precio» (la primera)
-// y el «precio promedio» (la media de todas) que usan los costos.
+// y el «precio promedio» (la media de todas) que usan los costos. El listado manda
+// `price_history` (fecha y precio); `prices` es la relación completa, para cuando
+// la ficha llega cargada por otro camino.
 const historialPrecios = computed<any[]>(() =>
-    [...((props.Materiala?.prices ?? []) as any[])].sort(
+    [...((props.Materiala?.price_history ?? props.Materiala?.prices ?? []) as any[])].sort(
         (a, b) =>
             String(b.fecha ?? '').localeCompare(String(a.fecha ?? '')) ||
             Number(b.id ?? 0) - Number(a.id ?? 0),
@@ -448,13 +485,14 @@ const esCampoBloqueado = (campo: string) => camposBloqueados.includes(campo) && 
 // Campos que la edición nunca envía: el precio y la fecha de última compra solo
 // los define el formulario «Registrar compra». A una base se le suman los datos
 // de variante y de existencia que no le aplican; a un hijo, los que hereda de su
-// base y las líneas de su ficha, porque la receta se anota en la base.
+// base y las líneas de su ficha, porque la receta se anota en la base. El hijo sí
+// envía su marca de procesado: es lo que lo vuelve producible en una OP.
 const camposFueraDeEnvio = computed(() => Array.from(new Set([
     ...camposBloqueados,
     'last_purchase_price',
     'last_purchase_date',
     ...(esBase.value ? camposOmitidosPorBase : []),
-    ...(esHijo.value ? [...camposDeLaBase, 'material_procesado', 'materiales'] : []),
+    ...(esHijo.value ? [...camposDeLaBase, 'materiales'] : []),
 ])));
 
 const estadoActivo = (valor: any): boolean => {
@@ -490,9 +528,9 @@ const descripcionToggle = (campo: string, activo: boolean): string => {
 
 /**
  * Cambiar el rol a mano reordena el formulario: una base pierde los datos que no
- * le aplican y un hijo no puede declararse procesado (la ficha vive en la base).
- * Se hace acá y no en un watch del rol, para que abrir el formulario con los
- * datos de la fila no borre lo que la fila ya tiene guardado.
+ * le aplican y un hijo toma los que hereda. Se hace acá y no en un watch del rol,
+ * para que abrir el formulario con los datos de la fila no borre lo que la fila ya
+ * tiene guardado.
  */
 const elegirRol = (nuevo: RolMaterial) => {
     form.rol = nuevo;
@@ -508,7 +546,6 @@ const elegirRol = (nuevo: RolMaterial) => {
     }
 
     if (nuevo === 'hijo') {
-        form.material_procesado = 0;
         sincronizarManejaTalla();
 
         if (!form.material_base_id) {
@@ -540,10 +577,10 @@ watchEffect(() => {
         Object.keys(codigoUi).forEach((campo) => {
             codigoUi[campo].escribiendo = false;
         });
-        // Desde el prop: abre mostrando el nombre que formaría el servidor hoy, que
-        // es el de la fila sin los espacios de sobra que traían las subidas viejas.
-        form.nombre_material = `${props.Materiala?.nombre_base ?? ''} ${props.Materiala?.color ?? ''}`
-            .replace(/\s+/g, ' ').trim();
+        // El nombre guardado en la fila, con los espacios de sobra que trajeron las
+        // subidas viejas quitados. No se reemplaza por el automático: muchos materiales
+        // del Excel tienen su nombre comercial y editar otro campo no lo debe borrar.
+        form.nombre_material = String(props.Materiala?.nombre_material ?? '').replace(/\s+/g, ' ').trim();
         // Se normaliza desde el prop, no desde form: leer form.estado aquí convertiría
         // el efecto en dependiente de sí mismo y desharía el toggle al pulsarlo.
         form.estado = estadoActivo(props.Materiala?.estado) ? 'Activo' : 'Inactivo';
@@ -680,8 +717,8 @@ const update = () => {
                                 Las OPs lo siguen apuntando a él, no a su código.
                             </p>
                             <p v-if="hermanos.length" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                Hijos de {{ baseElegida?.codigo_material }}:
-                                <span class="font-mono">{{ hermanos.map((h: any) => h.codigo_material).join(', ') }}</span>
+                                Hijos de {{ baseElegida?.codigo_material }} con su par (color · talla):
+                                <span class="font-mono">{{ hermanos.map(presentacionDelHermano).join(', ') }}</span>
                             </p>
                             <InputError class="mt-1" :message="form.errors.material_base_id" />
                         </div>
@@ -713,16 +750,18 @@ const update = () => {
                                     <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
                                 </div>
 
-                                <!-- nombre material: el nombre base con su color, nunca se digita -->
+                                <!-- nombre material: el guardado, editable; automático si se deja vacío -->
                                 <div v-else-if="atributosform.idd === 'nombre_material'">
                                     <InputLabel for="nombre_material" value="Nombre del material" />
-                                    <TextInput id="nombre_material"
-                                        class="mt-1 block w-full bg-gray-50 dark:bg-gray-800/60"
-                                        :model-value="nombreMaterialAutomatico" disabled
-                                        placeholder="Se arma con el nombre base y el color" />
+                                    <TextInput id="nombre_material" type="text" class="mt-1 block w-full"
+                                        v-model="form.nombre_material"
+                                        :placeholder="nombreMaterialAutomatico"
+                                        :error="form.errors.nombre_material" />
                                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                        Es el nombre base más el color, con los espacios de sobra quitados. Se
-                                        recalcula solo: al renombrar la base o cambiar el color, cambia él también.
+                                        Es el nombre base más el color y la talla
+                                        (<span class="font-medium">{{ nombreMaterialAutomatico || '—' }}</span>). Se
+                                        recalcula solo mientras sea el automático: un nombre propio —el comercial que
+                                        Trajo el Excel— se queda escrito.
                                     </p>
                                     <InputError class="mt-2" :message="form.errors.nombre_material" />
                                 </div>
@@ -804,13 +843,17 @@ const update = () => {
                                     <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
                                 </div>
 
-                                <!-- variantes: hijo = un material por valor, huérfano = un solo valor -->
+                                <!-- variantes: el material abierto es un solo par color · talla -->
                                 <div v-else-if="['color', 'talla_tamano'].includes(atributosform.idd)">
                                     <InputLabel :for="atributosform.label"
                                         :value="lang().t('app.label')[atributosform.label] || atributosform.label" />
-                                    <TextInput :id="atributosform.idd" :type="atributosform.type" class="mt-1 block w-full"
-                                        v-model="form[atributosform.idd]" placeholder="S"
-                                        :error="form.errors[atributosform.idd]" />
+                                    <SelectorColores v-if="atributosform.idd === 'color'"
+                                        v-model="form[atributosform.idd]"
+                                        :opciones="((props.losSelect?.color ?? []) as any[])" :multiple="false"
+                                        placeholder="Rojo" />
+                                    <SelectorTallas v-else v-model="form[atributosform.idd]"
+                                        :opciones="((props.losSelect?.talla_tamano ?? []) as any[])" :multiple="false"
+                                        placeholder="S" />
                                     <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                         {{ ayudaVariante(atributosform.idd) }}
                                     </p>
@@ -819,7 +862,7 @@ const update = () => {
                                         <span :class="form.maneja_talla
                                             ? 'font-medium text-emerald-600 dark:text-emerald-400'
                                             : 'text-gray-400 dark:text-gray-500'">{{ form.maneja_talla ? 'sí' : 'no' }}</span>
-                                        : se activa solo al escribir la talla y no se puede tocar.
+                                        : se activa sola al marcar la talla y no se puede tocar.
                                     </p>
                                     <InputError class="mt-2" :message="form.errors[atributosform.idd]" />
                                 </div>
@@ -840,7 +883,7 @@ const update = () => {
                     </div>
 
                     <!-- Atributos del material (una sola columna, toggles grandes) -->
-                    <div v-if="camposBooleanosVisibles.length">
+                    <div v-if="camposBooleanos.length">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mb-1">
                             <SwatchIcon class="w-4 h-4 text-gray-400 dark:text-gray-500" />
                             Atributos del material
@@ -849,7 +892,7 @@ const update = () => {
                             Activa los atributos que aplican a este material.
                         </p>
                         <div class="space-y-2 max-w-2xl">
-                            <div v-for="atributosform in camposBooleanosVisibles" :key="atributosform.idd"
+                            <div v-for="atributosform in camposBooleanos" :key="atributosform.idd"
                                 role="switch" tabindex="0"
                                 :aria-checked="toggleActivo(atributosform.idd, form[atributosform.idd])"
                                 @click="toggleBoolean(atributosform.idd)"
@@ -895,6 +938,34 @@ const update = () => {
                         <InputError class="mt-2" :message="form.errors.materiales_procesados" />
                     </div>
 
+                    <!-- Un hijo procesado no lleva receta propia: gasta la de su base -->
+                    <div v-if="esMaterialProcesado && esHijo">
+                        <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mb-1">
+                            <SwatchIcon class="w-4 h-4 text-gray-400 dark:text-gray-500" />
+                            Ficha de Producto
+                        </h3>
+                        <div
+                            class="rounded-xl border px-4 py-3 max-w-2xl"
+                            :class="baseElegida?.tiene_ficha
+                                ? 'border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-900/20'
+                                : 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20'">
+                            <p class="text-sm font-medium text-gray-800 dark:text-gray-200">
+                                La receta de este hijo es la de su base
+                                <span class="font-mono">{{ baseElegida?.codigo_material ?? '' }}</span>
+                            </p>
+                            <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                                Marcarlo como procesado alcanza para que una OP lo produzca y le suba la existencia en su
+                                talla. Los materiales y consumos se anotan una sola vez en la familia.
+                            </p>
+                            <p v-if="!baseElegida?.tiene_ficha" class="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+                                La base
+                                {{ baseElegida?.codigo_material ?? 'del material' }} todavía no tiene ficha: anótela allí
+                                antes de registrar la OP.
+                            </p>
+                        </div>
+                        <InputError class="mt-2" :message="form.errors.material_procesado" />
+                    </div>
+
                     <!-- Tallas y colores nuevos: cada uno crea un material hermano -->
                     <div v-if="!esBase">
                         <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5 mb-1">
@@ -902,7 +973,8 @@ const update = () => {
                             Agregar variantes
                         </h3>
                         <p class="text-xs text-gray-400 dark:text-gray-500 mb-3 pl-6">
-                            Cada talla y cada color que escribas acá crea un material nuevo, separados por coma.
+                            Cada talla que marques crea un material con el color de este, y cada color nuevo con su
+                            talla; las tallas se tocan en las fichas, el color se elige de la lista.
                             {{ esHijo
                                 ? 'Salen como hijos de ' + (baseElegida?.codigo_material ?? 'la base') + '.'
                                 : 'Salen como materiales del mismo par, sin base arriba.' }}
@@ -910,27 +982,28 @@ const update = () => {
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
                             <div>
                                 <InputLabel for="nuevas_tallas" value="Tallas nuevas" />
-                                <TextInput id="nuevas_tallas" type="text" class="mt-1 block w-full"
-                                    v-model="form.nuevas_tallas" placeholder="XL, XXL"
-                                    :error="form.errors.nuevas_tallas" />
+                                <SelectorTallas id="nuevas_tallas" v-model="form.nuevas_tallas"
+                                    :opciones="((props.losSelect?.talla_tamano ?? []) as any[])" placeholder="XL, XXL" />
                                 <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                     Hoy: {{ form.talla_tamano || 'sin talla' }}
                                 </p>
                             </div>
                             <div>
                                 <InputLabel for="nuevos_colores" value="Colores nuevos" />
-                                <TextInput id="nuevos_colores" type="text" class="mt-1 block w-full"
-                                    v-model="form.nuevos_colores" placeholder="Verde, Negro"
-                                    :error="form.errors.nuevos_colores" />
+                                <SelectorColores v-model="form.nuevos_colores"
+                                    :opciones="((props.losSelect?.color ?? []) as any[])" placeholder="Verde, Negro" />
                                 <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                     Hoy: {{ form.color || 'sin color' }}
                                 </p>
                             </div>
                         </div>
-                        <p v-if="codigosNuevos.length" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                            Se crearán {{ codigosNuevos.length }}
-                            {{ codigosNuevos.length === 1 ? 'material' : 'materiales' }}:
-                            <span class="font-mono">{{ codigosNuevos.join(', ') }}</span>
+                        <p v-if="nombresNuevos.length" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                            Se crearán {{ nombresNuevos.length }}
+                            {{ nombresNuevos.length === 1 ? 'material' : 'materiales' }}:
+                            <span v-for="nuevo in nombresNuevos" :key="nuevo.codigo"
+                                class="mr-2 inline-flex items-center gap-1 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/40 px-1.5 py-0.5 font-mono text-[11px]">
+                                {{ nuevo.codigo }} · {{ nuevo.nombre }}
+                            </span>
                         </p>
                         <InputError class="mt-2" :message="form.errors.nuevas_tallas" />
                         <InputError class="mt-2" :message="form.errors.nuevos_colores" />
@@ -946,7 +1019,8 @@ const update = () => {
                                 {{ conflicto }}
                             </p>
                             <p class="mt-0.5 text-xs text-red-600/80 dark:text-red-400/80">
-                                Cada talla y cada color de la familia vive en un solo material.
+                                Un mismo color puede estar en otra talla; lo que vive en un solo material de la familia
+                                es el par color · talla.
                             </p>
                         </div>
                     </div>
@@ -961,7 +1035,8 @@ const update = () => {
                             Precio de última compra
                         </h3>
                         <p class="text-xs text-gray-500 dark:text-gray-400 mb-4 pl-6">
-                            Solo se puede modificar desde el formulario «Registrar compra». Aquí se muestra como referencia.
+                            Solo se puede modificar desde el formulario «Registrar compra». Es el precio de la familia:
+                            comprarle a cualquier hijo anota el mismo número en la base y en sus hermanos.
                         </p>
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
                             <div>
@@ -977,7 +1052,7 @@ const update = () => {
                                     disabled />
                                 <InputError class="mt-2" :message="form.errors.last_purchase_price" />
                                 <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                    Se actualiza al registrar una compra
+                                    Se actualiza al registrar una compra a este material o a uno de sus hermanos
                                 </p>
                             </div>
                             <div>
@@ -998,11 +1073,11 @@ const update = () => {
                         <div v-else
                             class="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-900/20 px-4 py-3 mb-4">
                             <p class="text-sm font-medium text-gray-800 dark:text-gray-200">
-                                Una base no registra precio ni fecha de compra propios
+                                Una base no se compra: su precio lo anota su familia
                             </p>
                             <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                                Su precio es el promedio de los precios de sus similares de la misma categoría y nombre
-                                base; lo actualiza la acción de materiales genéricos.
+                                Registrar una compra a cualquier hijo escribe el mismo precio aquí y en todos sus
+                                hermanos, así que la base queda siempre con el precio vigente de la familia.
                             </p>
                         </div>
 

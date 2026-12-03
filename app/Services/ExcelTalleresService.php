@@ -13,8 +13,8 @@ use RuntimeException;
  * Validación, escaneo de seguridad e importación de la ficha de terceros.
  *
  * El archivo de talleres es también el archivo de empresas externas y de
- * proveedores: la columna "proveedor o externa o macondas" decide el destino
- * de cada fila (macondas → Taller, taller de proceso externo → EmpresaExterna,
+ * proveedores: la columna "Clasificación" decide el destino de cada fila
+ * (macondas → Taller, taller de proceso externo → EmpresaExterna,
  * proveedor → Proveedor). Las tres entidades comparten la misma ficha, así que
  * el resto de columnas se interpretan igual en los tres casos.
  *
@@ -30,6 +30,13 @@ class ExcelTalleresService
 
     /** Clave del archivo para el código: cada destino lo guarda en su columna. */
     public const COLUMNA_CODIGO = 'codigo';
+
+    /**
+     * Cómo se llama la columna de destino en la plantilla. El rótulo largo
+     * «proveedor o externa o macondas» sigue sirviendo (es el de los archivos
+     * que se armaron antes), pero los avisos citan este.
+     */
+    public const TITULO_DESTINO = 'Clasificación';
 
     /** Columnas obligatorias del archivo. */
     public const COLUMNAS_REQUERIDAS = ['nombre_comercial', 'tipo_proveedor', 'clasificacion'];
@@ -55,7 +62,7 @@ class ExcelTalleresService
     ];
 
     /**
-     * Destino de cada valor de "proveedor o externa o macondas", en la forma
+     * Destino de cada valor de la columna "Clasificación", en la forma
      * en que lo escribe claveComparacion() (sin mayúsculas, tildes ni signos).
      * Fuera de estos tres valores no se importa nada.
      */
@@ -210,7 +217,7 @@ class ExcelTalleresService
 
     /**
      * Verifica en la petición de subida el destino de cada fila: solo se
-     * aceptan los tres valores de "proveedor o externa o macondas". Con una
+     * aceptan los tres valores de la columna "Clasificación". Con una
      * celda vacía o distinta se cancela la subida antes de encolar nada,
      * porque la fila terminaría en la entidad equivocada.
      *
@@ -248,7 +255,7 @@ class ExcelTalleresService
         }
 
         throw new RuntimeException(
-            'La columna "proveedor o externa o macondas" solo acepta '
+            'La columna "' . self::TITULO_DESTINO . '" solo acepta '
             . implode(', ', Proveedor::CLASIFICACIONES) . '. Corríjelas en el archivo: '
             . implode(', ', $recortados) . '.'
         );
@@ -502,7 +509,7 @@ class ExcelTalleresService
     }
 
     /**
-     * Destino de la fila según "proveedor o externa o macondas". El archivo
+     * Destino de la fila según la columna "Clasificación". El archivo
      * ya fue filtrado por validarDestinos(); este error es solo la última
      * barrera por si el job recibe un valor que no es de la lista.
      */
@@ -512,7 +519,7 @@ class ExcelTalleresService
 
         if (!isset(self::DESTINOS[$clave])) {
             throw new RuntimeException(
-                'Una fila indica "' . $clasificacion . '" en "proveedor o externa o macondas", '
+                'Una fila indica "' . $clasificacion . '" en "' . self::TITULO_DESTINO . '", '
                 . 'que no es ' . implode(', ', Proveedor::CLASIFICACIONES) . '.'
             );
         }

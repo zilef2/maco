@@ -195,6 +195,17 @@ const imprimir = () => window.print();
             <p class="no-print mt-6 text-xs text-neutral-500">
                 Los precios son el último valor registrado de cada material, solo como referencia.
             </p>
+
+            <footer class="mt-14 break-inside-avoid">
+                <div class="caja-firma w-80 max-w-full rounded-md border border-dashed border-neutral-300 bg-[#F8FAFC] px-4 pb-3 pt-2">
+                    <div class="flex items-end gap-2">
+                        <span aria-hidden="true" class="shrink-0 pb-0.5 text-sm font-normal leading-none text-neutral-400">X</span>
+                        <div class="h-14 min-w-0 flex-1 border-b border-neutral-400"></div>
+                    </div>
+                    <p class="mt-1 pl-5 text-[11px] leading-none text-neutral-400">Firme aquí</p>
+                    <p class="mt-3 text-sm font-semibold tracking-tight">Macondas</p>
+                </div>
+            </footer>
         </template>
     </div>
 
@@ -218,6 +229,12 @@ const imprimir = () => window.print();
 
     tr {
         break-inside: avoid;
+    }
+
+    .caja-firma {
+        background: #f8fafc !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
 }
 </style>

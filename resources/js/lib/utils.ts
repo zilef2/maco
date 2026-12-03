@@ -22,3 +22,24 @@ export function normalizarFragmentoCodigo(valor: unknown): string {
         .slice(0, 3)
         .toUpperCase();
 }
+
+/**
+ * Una celda de variante escrita en el formulario («Rojo, Azul; Verde») son varios
+ * valores: se parte por coma o punto y coma, se recorta y se deja uno solo por
+ * nombre, sin distinguir mayúsculas. Es la misma regla del servidor.
+ */
+export function dividirLista(texto: unknown): string[] {
+    const vistos = new Set<string>();
+
+    return String(texto ?? '')
+        .split(/[,;]/)
+        .map((trozo) => trozo.trim())
+        .filter((trozo) => {
+            const clave = trozo.toLowerCase();
+            if (trozo === '' || vistos.has(clave)) return false;
+            vistos.add(clave);
+
+            return true;
+        });
+}
+

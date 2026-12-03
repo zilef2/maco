@@ -59,6 +59,41 @@ class MaterialConcretoOpService
     }
 
     /**
+     * La talla que un material objetivo trae por sí mismo: la que declara en su
+     * variante o la del último tramo de su código. Una base no trae ninguna —se
+     * produce en todas sus tallas y las pone la distribución—, así que sus unidades
+     * quedan bajo la talla vacía, como siempre.
+     */
+    public function tallaDelObjetivo(Material $objetivo): string
+    {
+        return $objetivo->generico ? '' : self::tallaDe($objetivo);
+    }
+
+    /**
+     * Las tallas que traen varios materiales objetivo, para el formulario, que aún
+     * no los tiene cargados: material_id => talla ('' cuando no trae ninguna).
+     *
+     * @param  list<int>  $materialIds
+     * @return array<int, string>
+     */
+    public function tallasDeObjetivos(array $materialIds): array
+    {
+        $ids = array_values(array_unique(array_filter($materialIds)));
+
+        if (empty($ids)) {
+            return [];
+        }
+
+        return Material::query()
+            ->whereIn('id', $ids)
+            ->get(['id', 'codigo_material', 'generico', 'talla_tamano'])
+            ->mapWithKeys(fn (Material $objetivo) => [
+                (int) $objetivo->id => $this->tallaDelObjetivo($objetivo),
+            ])
+            ->all();
+    }
+
+    /**
      * Hijo de la familia que corresponde a una talla. La talla 33 y la 033 son la
      * misma; una talla sin número ("Única") solo coincide con otra igual.
      *
@@ -115,15 +150,44 @@ class MaterialConcretoOpService
 
     /**
      * Nombre con el que un material concreto aparece en los selectores: su
-     * código y, si las tiene, sus variantes (COM-CAP-055-34 · 23).
+     * código y, si las tiene, sus variantes (COM-CAP-055-34 · Negro).
+     *
+     * La talla se omite cuando el código ya la muestra en su último tramo: el
+     * hijo de una familia lleva la talla ahí (COM-CAP-078-35 es la 35), así que
+     * "COM-CAP-078-35 · 35" repite lo mismo dos veces. Una talla que no está en
+     * el código (SUE-EVA-001 · Grande) se conserva, porque ahí sí aporta.
      */
     public function nombreConcreto(Material $material): string
     {
+        $codigo = (string) $material->codigo_material;
+        $talla = self::normalizarTalla(self::tallaDe($material));
+        $ultimo = self::ultimoTramo($codigo);
+
+        // Solo se descarta la variante cuando la talla está en el código y en la
+        // variante: así una talla declarada en talla_tamano que el código no
+        // refleja sigue viéndose.
+        $enElCodigo = $talla !== '' && $ultimo !== '' && self::mismaTalla($ultimo, $talla);
+
         $variantes = $material->variants
-            ? $material->variants->pluck('nombre')->filter()->implode(' / ')
+            ? $material->variants
+                ->pluck('nombre')
+                ->filter()
+                ->reject(fn (string $nombre): bool => $enElCodigo && self::mismaTalla(self::normalizarTalla($nombre), $talla))
+                ->implode(' / ')
             : '';
 
-        return trim($material->codigo_material . ($variantes !== '' ? ' · ' . $variantes : ''));
+        return trim($codigo . ($variantes !== '' ? ' · ' . $variantes : ''));
+    }
+
+    /**
+     * Último tramo del código normalizado: la talla de un hijo (COM-CAP-078-35
+     * => 35). Vacío cuando el código no llega a tenerla.
+     */
+    private static function ultimoTramo(string $codigo): string
+    {
+        $tramos = explode('-', (string) Material::normalizarCodigo($codigo));
+
+        return count($tramos) >= 4 ? self::normalizarTalla(end($tramos)) : '';
     }
 
     /**
@@ -136,7 +200,11 @@ class MaterialConcretoOpService
      */
     public function lineasDeObjetivo(Producto|Material $objetivo): array
     {
-        $ficha = $objetivo->fichaTecnica?->first();
+        // La receta de un hijo procesado es la de su base: se escribe una vez en la
+        // familia y cada talla gasta lo suyo.
+        $ficha = $objetivo instanceof Material
+            ? $objetivo->fichaAplicable()
+            : $objetivo->fichaTecnica?->first();
 
         if (!$ficha) {
             return [];
@@ -167,7 +235,7 @@ class MaterialConcretoOpService
      *
      * @param  list<int>  $productoIds
      * @param  list<int>  $materialObjetivoIds
-     * @param  array<int, array<string, float>>  $unidadesPorTalla  [objetivo][talla] = unidades
+     * @param  array<string, array<int, array<string, float>>>  $unidadesPorTalla  [tipo][objetivo][talla] = unidades
      * @return array<string, array<int, array<int, array<string, int>>>>
      */
     public function validar(array $productoIds, array $materialObjetivoIds, array $unidadesPorTalla, bool $exigir): array
@@ -175,6 +243,7 @@ class MaterialConcretoOpService
         $concretosPorFamilia = $this->concretosPorFamilia();
         $mapa = [];
         $sinTallas = [];
+        $sinFicha = [];
         $familiasVacias = [];
         $faltantes = [];
         // Materiales que la OP va a gastar de verdad: el hijo de cada talla en las
@@ -184,15 +253,23 @@ class MaterialConcretoOpService
         foreach ($this->objetivos($productoIds, $materialObjetivoIds) as [$tipo, $objetivo]) {
             $lineas = $this->lineasDeObjetivo($objetivo);
             if (empty($lineas)) {
+                // Un material procesado sin receta —ni propia ni de su base— no tiene
+                // con qué costear y no gasta nada: la orden le subiría la existencia
+                // de la nada. A un producto sin ficha se le perdona el vacío.
+                if ($objetivo instanceof Material) {
+                    $sinFicha[] = $this->nombreObjetivo($objetivo) . $this->dóndeVaLaFicha($objetivo);
+                }
+
                 continue;
             }
 
             $nombreObjetivo = $this->nombreObjetivo($objetivo);
-            $tallas = $this->tallasPedidas($unidadesPorTalla[$objetivo->id] ?? []);
+            $tallas = $this->tallasPedidas($unidadesPorTalla[$tipo][$objetivo->id] ?? []);
 
             foreach ($lineas as $lineaId => $linea) {
-                // Un huérfano no tiene familia: se gasta tal cual en todas las
-                // unidades, así que su propio precio es el que tiene que existir.
+                // Un huérfano y un hijo concreto no se derivan: se gastan tal cual en
+                // todas las unidades, así que su propio precio es el que tiene que
+                // existir.
                 if (!$linea->generico) {
                     $gastados[] = (int) $lineaId;
 
@@ -231,9 +308,14 @@ class MaterialConcretoOpService
 
         $sinPrecio = $exigir ? $this->materialesSinPrecio($gastados) : [];
 
-        if ($exigir && (!empty($sinTallas) || !empty($familiasVacias) || !empty($faltantes) || !empty($sinPrecio))) {
+        if ($exigir && (!empty($sinTallas) || !empty($sinFicha) || !empty($familiasVacias) || !empty($faltantes) || !empty($sinPrecio))) {
             $mensajes = [];
 
+            if ($sinFicha) {
+                $mensajes[] = 'Estos materiales procesados no tienen ficha técnica, así que la orden no sabría qué '
+                    . 'gastan ni cuánto cuestan: ' . implode(', ', array_unique($sinFicha))
+                    . '. Anote la receta antes de registrar la OP.';
+            }
             if ($sinTallas) {
                 $mensajes[] = 'Sin tallas asignadas no se sabe qué material se gasta: '
                     . implode(', ', array_unique($sinTallas)) . '.';
@@ -263,7 +345,9 @@ class MaterialConcretoOpService
 
     /**
      * Tallas de la orden que sí gastan material, con la forma en que se comparan
-     * contra los hijos.
+     * contra los hijos. Las unidades sin talla (la cantidad de un material
+     * procesado, una distribución sin tallas) no sirven para derivar el hijo, así
+     * que se descartan y el objetivo queda como «sin tallas».
      *
      * @param  array<string, float>  $unidades
      * @return list<string>
@@ -278,6 +362,10 @@ class MaterialConcretoOpService
             }
 
             $normalizada = self::normalizarTalla($talla);
+
+            if ($normalizada === '') {
+                continue;
+            }
 
             foreach ($tallas as $yaAnotada) {
                 if (self::mismaTalla($yaAnotada, $normalizada)) {
@@ -346,7 +434,8 @@ class MaterialConcretoOpService
             $cantidad = (float) ($materialProcesado->pivot->cantidad ?? 0);
 
             if ($cantidad > 0) {
-                $unidades[$material][(int) $materialProcesado->id] = ['' => $cantidad];
+                $unidades[$material][(int) $materialProcesado->id]
+                    = [$this->tallaDelObjetivo($materialProcesado) => $cantidad];
             }
         }
 
@@ -574,8 +663,25 @@ class MaterialConcretoOpService
         }
     }
 
-    private function nombreObjetivo(Producto|Material $objetivo): string
+    /**
+     * Dónde hay que escribir la ficha que le falta a un material procesado: un hijo
+     * la recibe de su base, así que el aviso señala al padre; una base o un
+     * huérfano la llevan encima.
+     */
+    private function dóndeVaLaFicha(Material $objetivo): string
     {
+        if ($objetivo->generico) {
+            return '';
+        }
+
+        $familia = self::familiaDe($objetivo);
+
+        return $familia !== '' && $familia !== Material::normalizarCodigo($objetivo->codigo_material)
+            ? ' (la receta de la familia va en su base ' . $familia . ')'
+            : '';
+    }
+
+    private function nombreObjetivo(Producto|Material $objetivo): string    {
         if ($objetivo instanceof Material) {
             return trim(($objetivo->codigo_material ? $objetivo->codigo_material . ' — ' : '') . $objetivo->nombre_base)
                 ?: ('Material #' . $objetivo->id);

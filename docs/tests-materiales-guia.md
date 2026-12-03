@@ -85,17 +85,19 @@ no preguntarían el concreto.
 
 ## 4. tests/Feature/FichaTecnicaMaterialesTest.php y tests/Feature/MaterialFichaTest.php
 
-La ficha dejó de ser «solo genéricos»: ahora admite bases **y huérfanos**, y rechaza únicamente los
-hijos de una base.
+La ficha dejó de ser «solo genéricos»: sus **líneas** admiten base, hijo y huérfano. Lo que se
+rechaza es que el **objetivo** —el material procesado que la ficha fabrica— sea un hijo, porque su
+receta es la de la familia y se anota en la base.
 
 1. `FichaTecnicaMaterialesTest.php:15-186` y `MaterialFichaTest.php` usan `materialProcesado()` /
    `materialBase()` sin `generico` ⇒ son huérfanos y pasan a ser **válidos** en la ficha. Verificar
    que ningún test asuma lo contrario (mensajes tipo «solo admite genéricos»).
 2. Caso nuevo: anotar en una ficha un material cuyo prefijo apunta a una base marcada
-   (`COM-CAP-055` con `generico = true`, y la línea `COM-CAP-055-34`) ⇒ `FichaTecnicaService::guardar()`
-   lanza `ValidationException` en la clave `materiales` con el texto
-   «La ficha va sobre la base o sobre el material que no tiene base arriba: … Quite el hijo y anote
-   su base.»
+   (`COM-CAP-055` con `generico = true`, y la línea `COM-CAP-055-34`) ⇒ la línea **se acepta tal
+   cual** y se gasta ese hijo en todas las unidades. Lo que lanza `ValidationException` es poner el
+   hijo como material procesado objetivo, en la clave `materiales_procesados` con el texto
+   «Un hijo no lleva ficha propia: su receta es la de la familia y se anota en la base. Quite el
+   hijo y anote su base: …».
 3. Caso nuevo sobre el servicio de Excel (`ExcelFichasProductoService`): la misma celda hijo
    **no** se rechaza, se reanuda a su base (`specialfunctions_fichaproducto::materialDesdeCodigo`
    devuelve el id de la base). Y un código inexistente ahora produce el aviso «no existe en la app»
@@ -158,6 +160,9 @@ menores:
 
 | Regla | Dónde probarla |
 | --- | --- |
+| El alta de huérfanos crea **un material por valor**: `color = 'Rojo, Azul'` sin tallas ⇒ dos filas `ZZZ-PRB-001/002`, cada `color` con un solo valor, `nombre_material` con su color y `existencia_actual` solo en la primera | Feature de `MaterialController::store` con `rol = huerfano` |
+| La tanda procesada queda bajo **una sola ficha**: una fila en `fichas_tecnicas` y los dos materiales en el pivot `materiales_procesados` | Feature de `store` con `material_procesado = 1` y una línea de consumo |
+| `rechazarVariantesMultiples` sigue rechazando dos colores **al editar** un material (clave `color`), pero ya no interviene en el alta | Feature de `MaterialController::update` |
 | `Material::basesDeHijos()` ignora familias sin `generico = true` | Unit, con tres registros: base, hijo, huérfano del mismo prefijo |
 | `Material::familiaDeCodigo()` solo es vínculo: `COM-CAP-011` puede ser base | Unit |
 | `saving` de una base limpia variantes, `maneja_*`, `color`, `talla_tamano`, `existencia_actual` y `gasto_diario` | Unit sobre un material existente con variantes |
@@ -165,6 +170,10 @@ menores:
 | Un código de cuatro tramos **no** es hijo si su familia no está marcada como base | Feature de ficha: la línea se acepta tal cual |
 | El Excel de una fila base no escribe costo ni inventario | Unit de `ExcelMaterialesService::importar()` + `material_prices` vacío |
 | La OP no pregunta materiales huérfanos | Feature de `OrdenProduccionController::store` sin `materiales_concretos` |
+| Un hijo procesado fabrica con la ficha de su base | Unit sobre `Material::fichaAplicable()` / `fichasAplicables()` + Feature de OP con objetivo hijo: `validar()` deriva el hijo de la talla del propio material |
+| La OP rechaza un procesado sin receta (ni propia ni heredada) | Feature de `StoreOrdenProduccionRequest` y `OrdenProduccionController::update()` sobre `Material::idsProducibles()` |
+| La talla del material objetivo manda sobre el request | Feature: `distribucion_tallas` con otra talla y `materiales[].cantidad` ⇒ `orden_produccion_material_concreto.talla` queda con la del material |
+| Marcar procesado a un hijo marca a su base y rechaza sus líneas | Feature de `MaterialController::update()` (claves `material_procesado`) |
 
 ## 10. Lo que NO hay que reimplantar
 

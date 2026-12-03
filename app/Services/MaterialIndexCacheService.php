@@ -174,12 +174,18 @@ class MaterialIndexCacheService
         // identificador para filtrar.
         $nombresProveedor = Proveedor::query()->pluck('nombre', 'id');
 
-        return Material::query()
+        $materiales = Material::query()
             ->with(['prices', 'variants', 'fichaTecnica.materiales.material'])
             ->whereIn('id', $ids)
             ->get()
-            ->sortBy(fn (Material $material) => array_search($material->id, $ids, true))
-            ->map(function (Material $material) use ($bloqueosFicha, $prediccionesCompras, $nombresProveedor) {
+            ->sortBy(fn (Material $material) => array_search($material->id, $ids, true));
+
+        // La ficha de un hijo es la de su base: se resuelve todo el bloque junto
+        // para que la tabla no pregunte por cada material.
+        $fichasAplicables = Material::fichasAplicables($materiales);
+
+        return $materiales
+            ->map(function (Material $material) use ($bloqueosFicha, $prediccionesCompras, $nombresProveedor, $fichasAplicables) {
                 $material->proveedor_nombre = $material->proveedor_habitual
                     ? ($nombresProveedor[$material->proveedor_habitual] ?? null)
                     : null;
@@ -197,8 +203,16 @@ class MaterialIndexCacheService
                     'precio' => $price->precio,
                     'fecha'  => $price->fecha,
                 ])->values()->all();
+                // El «Editar material» muestra el histórico completo: viaja flaco
+                // (fecha y precio) porque la relación entera, con sus timestamps,
+                // solo inflaría el JSON de la tabla.
+                $material->price_history = $precios->map(fn ($price) => [
+                    'id'     => $price->id,
+                    'precio' => $price->precio,
+                    'fecha'  => $price->fecha,
+                ])->values()->all();
 
-                $ficha = $material->fichaTecnica->first();
+                $ficha = $fichasAplicables[(int) $material->id] ?? null;
                 $material->ficha_id = $ficha?->id;
                 $material->ficha_nombre = $ficha?->nombre;
                 $material->ficha_materiales = ($ficha?->materiales ?? collect())

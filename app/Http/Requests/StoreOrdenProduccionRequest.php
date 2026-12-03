@@ -32,10 +32,6 @@ class StoreOrdenProduccionRequest extends FormRequest
             'materiales.*' => ['integer', 'exists:materials,id'],
             'materiales_cantidad' => ['nullable', 'array'],
             'materiales_cantidad.*' => ['integer', 'min:1'],
-            // [producto o material de la OP][material genérico de la ficha] = material concreto.
-            'materiales_concretos' => ['nullable', 'array'],
-            'materiales_concretos.*' => ['nullable', 'array'],
-            'materiales_concretos.*.*' => ['nullable', 'integer', 'min:1'],
             'cantidad_planificada' => ['required', 'numeric', 'gt:0'],
             'costo_proceso' => ['nullable', 'numeric', 'min:0'],
             'fecha_prevista_envio_taller' => ['nullable', 'date'],
@@ -103,18 +99,13 @@ class StoreOrdenProduccionRequest extends FormRequest
                 return;
             }
 
-            $elegibles = Material::query()
-                ->whereIn('id', $materiales)
-                ->where('material_procesado', true)
-                ->whereHas('fichaTecnica')
-                ->pluck('id')
-                ->map(fn ($id) => (int) $id)
-                ->all();
+            $elegibles = Material::idsProducibles($materiales);
 
             if (count($elegibles) !== count($materiales)) {
                 $validator->errors()->add(
                     'materiales',
-                    'Solo se pueden producir materiales con proceso y ficha técnica.'
+                    'Solo se pueden producir materiales con proceso y ficha técnica. '
+                        . 'Si es hijo de una base, la receta va en su base.'
                 );
             }
 
